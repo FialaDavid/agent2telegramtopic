@@ -19,8 +19,8 @@ class FakeTelegram:
         self.sent = []
         self.voices = []
 
-    def send_message(self, key, text):
-        self.sent.append((key, text, reply_params(key)))
+    def send_message(self, key, text, **kwargs):
+        self.sent.append((key, text, reply_params(key), kwargs))
 
     def send_voice(self, key, path, **kwargs):
         payload = path if isinstance(path, bytes) else Path(path).read_bytes()
@@ -85,6 +85,63 @@ def test_voice_mode_in_one_topic_does_not_affect_another(tmp_path):
         second._flush_pending()
     assert [v[0] for v in client.voices] == [LaneKey(55, 7)]
     assert [(m[0], m[1]) for m in client.sent] == [(LaneKey(55, 8), "Hi.")]
+
+
+def test_voice_transcripts_default_off_and_voice_reply_text_is_queued(tmp_path):
+    lane, client = make_lane(tmp_path, LaneKey(55, 7))
+    assert not lane._voice_transcripts_on
+    lane._set_voice_state(True)
+    events = []
+    lane._try_send_voice = lambda text: events.append(("voice", text)) or True
+    lane._send_final("Hello.", key="reply")
+    assert events == [("voice", "Hello.")]
+    assert client.sent == []
+    lane._flush_pending()
+    assert client.sent == []
+
+
+def test_voice_transcripts_command_modes_persist_and_reject_bad_argument(tmp_path):
+    key = LaneKey(55, 7)
+    lane, client = make_lane(tmp_path, key)
+    lane._handle_command("/voice T", 55)
+    assert lane._voice_reply_on() and lane._voice_transcripts_on
+    assert (tmp_path / "55/7/voice_transcripts").read_text() == "on"
+    resumed, resumed_client = make_lane(tmp_path, key)
+    assert resumed._voice_reply_on() and resumed._voice_transcripts_on
+    resumed._try_send_voice = lambda _text: True
+    resumed._send_final("same text", key="voice-reply")
+    resumed._flush_pending()
+    assert resumed_client.sent[-1][1] == "same text"
+    resumed._handle_command("/voice n", 55)
+    assert resumed._voice_reply_on() and not resumed._voice_transcripts_on
+    before = (resumed._voice_reply_on(), resumed._voice_transcripts_on)
+    resumed._handle_command("/voice maybe", 55)
+    assert (resumed._voice_reply_on(), resumed._voice_transcripts_on) == before
+    assert "usage" in resumed_client.sent[-1][1].lower()
+
+
+def test_incoming_voice_transcript_is_replied_to_original_message(tmp_path):
+    lane, client = make_lane(tmp_path, LaneKey(55, 7))
+    lane._set_voice_state(True)
+    lane._set_voice_transcripts_state(True)
+    lane._elevenlabs_key = lambda: "test-key"
+    lane.tg.get_file_path = lambda _file_id: "voice.ogg"
+    lane.tg.download = lambda _path: b"audio"
+    from agent2telegramtopic import stt
+    with patch.object(stt, "transcribe", return_value="hello there"):
+        lane._handle({"message": {"message_id": 123, "voice": {"file_id": "file"}}})
+    echo = next(sent for sent in client.sent if sent[1] == "📝 hello there")
+    assert echo[3] == {"parse_mode": None, "reply_to_message_id": 123}
+
+
+def test_telegram_send_message_passes_reply_to_message_id():
+    client = TelegramClient("123:abc")
+    client._rich_disabled = True
+    captured = {}
+    client._call = lambda method, params, **kwargs: captured.update(method=method, params=params) or {}
+    client.send_message(LaneKey(55, 7), "📝 hello", parse_mode=None, reply_to_message_id=123)
+    assert captured["method"] == "sendMessage"
+    assert captured["params"]["reply_to_message_id"] == 123
 
 
 def test_voice_hint_is_injected_only_when_enabled(tmp_path):

@@ -47,6 +47,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
   and it answers with a one-liner.
 - **Voice (optional, ElevenLabs).** Voice notes are transcribed with ElevenLabs Scribe;
   `/voice` switches replies to spoken voice notes (ElevenLabs text-to-speech, needs `ffmpeg`).
+  Transcripts are off by default; `/voice t` turns them on and `/voice n` turns them off.
 - **Topic naming.** The first message of a newly created topic carries a note asking the agent to
   name the topic after its subject and give it an icon. The agent does it with
   `python3 -m agent2telegramtopic topic-edit "<name>" "<emoji>"` (run from the topic's session; it
@@ -85,7 +86,7 @@ when no message is waiting; streaming and unrecognised screens are ignored.
 | `/renew` | archive this conversation with a summary and start a fresh one |
 | `/rename <name>` | rename this topic |
 | `/setkey <key>` | store your ElevenLabs key (your message is deleted right after) |
-| `/voice` | toggle spoken replies for this topic |
+| `/voice` | toggle spoken replies for this topic; transcripts are off by default, use `/voice t` / `/voice n` |
 | `/id` | show your Telegram id |
 | `/exit`, `/quit` | not passed to the agent; use `/close` or `/new` instead |
 | `/close` | Archive this topic (summary saved; writing again resumes) |

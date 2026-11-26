@@ -319,6 +319,8 @@ class LaneBridge:
         self._queue_root = Path(queue_root)
         self._voice_state_path = self._sent_path.parent / "voice_mode"
         self._voice_on = self._load_voice_state()
+        self._voice_transcripts_path = self._sent_path.parent / "voice_transcripts"
+        self._voice_transcripts_on = self._load_voice_transcripts_state()
         # Ported a2t attach_sent loader; the ledger survives process restarts.
         try:
             self._sent_keys = set(self._sent_path.read_text("utf-8").split())
@@ -720,7 +722,8 @@ class LaneBridge:
                         raise
         text = (message.get("text") or message.get("caption") or "").strip()
         if message.get("voice") or message.get("audio"):
-            text = self._transcribe(message.get("voice") or message.get("audio"), self.key.chat_id) or text
+            text = self._transcribe(message.get("voice") or message.get("audio"), self.key.chat_id,
+                                    message.get("message_id")) or text
             if not text:
                 return True
             if not text.startswith(LOCAL_FALLBACK_PREFIX + "\n"):
@@ -845,7 +848,7 @@ class LaneBridge:
         if cmd == "setkey":
             return self._set_voice_key(arg, chat_id, message_id)
         if cmd == "voice":
-            return self._toggle_voice(chat_id)
+            return self._toggle_voice(chat_id, arg)
         if cmd == "close":
             # New agent2telegramtopic code: lifecycle parking is wired in step 10.
             try:
@@ -898,7 +901,7 @@ class LaneBridge:
             f"• Durable inbox: {pending_in if pending_in is not None else 'unavailable'} pending; dead-letter: {dead if dead is not None else 'unavailable'}",
             f"• Durable outbox: {pending_out if pending_out is not None else 'unavailable'} chunks pending",
             f"• Heartbeat: {self._age_str(self._mtime_age(self._heartbeat))} ago",
-            f"• Voice replies: {'on' if self._voice_reply_on() else 'off'}; transcription: {'on' if self._elevenlabs_key() else 'off'}"))
+            f"• Voice replies: {'on' if self._voice_reply_on() else 'off'}; transcripts: {'on' if self._voice_transcripts_on else 'off'}; transcription: {'on' if self._elevenlabs_key() else 'off'}"))
 
     def _usage_text(self, agent_label):
         if self.agent == "codex":
@@ -1066,7 +1069,7 @@ class LaneBridge:
         log.info("saved attachment -> %s (%d bytes)", dest, len(data))
         return f"[The user attached a file saved at: {dest} — open and use it as appropriate.]"
 
-    def _transcribe(self, media: dict, chat_id: int) -> str | None:
+    def _transcribe(self, media: dict, chat_id: int, message_id: int | None = None) -> str | None:
         from . import stt
         if not self._elevenlabs_key():
             self.tg.send_message(chat_id,
@@ -1089,9 +1092,11 @@ class LaneBridge:
                 log.warning("downloaded voice/audio too large for STT: %s bytes", len(audio))
                 return None
             try:
-                return stt.transcribe(audio, api_key=self._elevenlabs_key(),
-                                      language=getattr(self.cfg, "elevenlabs_language", "") or None,
-                                      filename=Path(fp).name or "voice.ogg")
+                transcript = stt.transcribe(audio, api_key=self._elevenlabs_key(),
+                                            language=getattr(self.cfg, "elevenlabs_language", "") or None,
+                                            filename=Path(fp).name or "voice.ogg")
+                self._echo_voice_transcript(chat_id, message_id, transcript)
+                return transcript
             except stt.EmptyTranscript:
                 raise
             except Exception as exc:
@@ -1119,7 +1124,9 @@ class LaneBridge:
                     fallback_text = completed.stdout.strip()
                     if not fallback_text:
                         raise RuntimeError(f"empty stdout: {completed.stderr[:300]}")
-                    return f"{LOCAL_FALLBACK_PREFIX}\n{fallback_text}"
+                    transcript = f"{LOCAL_FALLBACK_PREFIX}\n{fallback_text}"
+                    self._echo_voice_transcript(chat_id, message_id, transcript)
+                    return transcript
                 except Exception as fallback_exc:
                     stderr = getattr(fallback_exc, "stderr", "")
                     log.warning("local STT fallback failed: %s%s", fallback_exc,
@@ -2726,6 +2733,20 @@ class LaneBridge:
         except OSError:
             return False
 
+    def _load_voice_transcripts_state(self) -> bool:
+        try:
+            return self._voice_transcripts_path.read_text("utf-8").strip() == "on"
+        except OSError:
+            return False
+
+    def _echo_voice_transcript(self, chat_id: int, message_id: int | None, text: str) -> None:
+        if self._voice_reply_on() and self._voice_transcripts_on:
+            try:
+                self.tg.send_message(chat_id, f"📝 {text}", parse_mode=None,
+                                     reply_to_message_id=message_id)
+            except Exception as e:  # the echo is cosmetic; it must never fail the transcription
+                log.warning("could not echo the voice transcript: %s", type(e).__name__)
+
     def _voice_reply_on(self) -> bool:
         """Voice replies follow the switch; TTS provider selection happens at send time."""
         return bool(getattr(self, "_voice_on", False))
@@ -2739,6 +2760,16 @@ class LaneBridge:
             tmp.replace(self._voice_state_path)
         except OSError as e:
             log.warning("could not persist voice-mode state: %s", e)
+
+    def _set_voice_transcripts_state(self, on: bool) -> None:
+        self._voice_transcripts_on = on
+        try:
+            self._voice_transcripts_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._voice_transcripts_path.parent / (self._voice_transcripts_path.name + ".tmp")
+            tmp.write_text("on" if on else "off", encoding="utf-8")
+            tmp.replace(self._voice_transcripts_path)
+        except OSError as e:
+            log.warning("could not persist voice-transcript state: %s", e)
 
     def _try_send_voice(self, text: str) -> bool:
         """Render text and send a topic-bound Telegram voice note; failures fall back to text."""
@@ -2789,12 +2820,18 @@ class LaneBridge:
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
-    def _toggle_voice(self, chat_id: int) -> bool:
-        new_state = not bool(getattr(self, "_voice_on", False))
+    def _toggle_voice(self, chat_id: int, arg: str = "") -> bool:
+        arg = arg.lower()
+        if arg and arg not in ("t", "n"):
+            self.tg.send_message(chat_id, "Usage: /voice, /voice t, or /voice n")
+            return True
+        new_state = True if arg else not bool(getattr(self, "_voice_on", False))
         self._set_voice_state(new_state)
+        if arg:
+            self._set_voice_transcripts_state(arg == "t")
         self.tg.send_message(chat_id,
             "🔊 Voice replies ON — I'll answer with voice notes. Long or table-heavy replies still "
-            "come as text. /voice again to turn off."
+            f"come as text. Transcripts {'ON: your voice notes are echoed as text and each voice reply also comes as text' if self._voice_transcripts_on else 'OFF'}. /voice again to turn off."
             if new_state else "🔇 Voice replies OFF — back to text.")
         return True
 
@@ -2817,6 +2854,13 @@ class LaneBridge:
             if len(text) > VOICE_MAX_CHARS:
                 text = f"{text}\n\n🗣️→📝 (too long to read aloud — sent as text)"
             elif self._try_send_voice(text):
+                if self._voice_transcripts_on:
+                    outbox = self._ensure_outbox()
+                    if outbox is not None:
+                        try:
+                            outbox.enqueue(split_message(text), [], key, chat=self.key.chat_id)
+                        except Exception as e:
+                            log.error("could not persist the outgoing transcript: %s", e)
                 if key:
                     self._mark_sent(key)
                 self._turn_text_sent = True
