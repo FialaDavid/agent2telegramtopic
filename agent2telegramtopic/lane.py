@@ -91,7 +91,7 @@ DIALOG_POLL = 5.0
 DIALOG_CHANGED = "Dialog se mezitím změnil."
 DIALOG_CLOSED = "Dialog byl zavřen v terminálu."
 INJECT_RETRY_WAIT = 1.5
-INBOUND_MAX_ATTEMPTS = 5
+INBOUND_MAX_ATTEMPTS = 3
 # How often a message left in durable storage is retried WHILE RUNNING. Without this it waited
 # for a restart — for a service running for weeks, effectively forever (review finding #1).
 INBOUND_RETRY_INTERVAL = 30.0
@@ -611,6 +611,9 @@ class LaneBridge:
                         if record is not None:
                             message = record.update.get("message") or record.update.get("edited_message") or {}
                             text = (message.get("text") if isinstance(message, dict) else None) or ""
+                            transcript = record.update.get("_a2tt_voice_transcript")
+                            if isinstance(transcript, str):
+                                text = f"[voice transcript – may contain recognition errors]\n{transcript}"
                     except Exception:
                         pass
                 inbox.give_up(record_id, f"{reason} (after {attempts} attempts)")
@@ -618,7 +621,10 @@ class LaneBridge:
                 if notice is not None:
                     kind, text, notice_reason = notice
                     if kind == "unsafe":
-                        self._notify_unsafe_pane(notice_reason)
+                        if "[voice transcript" in text:
+                            self._notify_inject_failed(text, notice_reason)
+                        else:
+                            self._notify_unsafe_pane(notice_reason)
                     else:
                         self._notify_inject_failed(text, notice_reason)
                 else:
@@ -722,8 +728,19 @@ class LaneBridge:
                         raise
         text = (message.get("text") or message.get("caption") or "").strip()
         if message.get("voice") or message.get("audio"):
-            text = self._transcribe(message.get("voice") or message.get("audio"), self.key.chat_id,
-                                    message.get("message_id")) or text
+            transcript = upd.get("_a2tt_voice_transcript")
+            if not isinstance(transcript, str):
+                transcript = self._transcribe(message.get("voice") or message.get("audio"),
+                                              self.key.chat_id, message.get("message_id"),
+                                              echo=False)
+                if transcript:
+                    record_id = getattr(self, "_inbound_active_record_id", None)
+                    inbox = getattr(self, "_inbox", None)
+                    if record_id and inbox is not None:
+                        upd["_a2tt_voice_transcript"] = transcript
+                        inbox.update(record_id, upd)
+                    self._echo_voice_transcript(self.key.chat_id, message.get("message_id"), transcript)
+            text = transcript or text
             if not text:
                 return True
             if not text.startswith(LOCAL_FALLBACK_PREFIX + "\n"):
@@ -1069,7 +1086,8 @@ class LaneBridge:
         log.info("saved attachment -> %s (%d bytes)", dest, len(data))
         return f"[The user attached a file saved at: {dest} — open and use it as appropriate.]"
 
-    def _transcribe(self, media: dict, chat_id: int, message_id: int | None = None) -> str | None:
+    def _transcribe(self, media: dict, chat_id: int, message_id: int | None = None,
+                    *, echo: bool = True) -> str | None:
         from . import stt
         if not self._elevenlabs_key():
             self.tg.send_message(chat_id,
@@ -1095,7 +1113,8 @@ class LaneBridge:
                 transcript = stt.transcribe(audio, api_key=self._elevenlabs_key(),
                                             language=getattr(self.cfg, "elevenlabs_language", "") or None,
                                             filename=Path(fp).name or "voice.ogg")
-                self._echo_voice_transcript(chat_id, message_id, transcript)
+                if echo:
+                    self._echo_voice_transcript(chat_id, message_id, transcript)
                 return transcript
             except stt.EmptyTranscript:
                 raise
@@ -1125,7 +1144,8 @@ class LaneBridge:
                     if not fallback_text:
                         raise RuntimeError(f"empty stdout: {completed.stderr[:300]}")
                     transcript = f"{LOCAL_FALLBACK_PREFIX}\n{fallback_text}"
-                    self._echo_voice_transcript(chat_id, message_id, transcript)
+                    if echo:
+                        self._echo_voice_transcript(chat_id, message_id, transcript)
                     return transcript
                 except Exception as fallback_exc:
                     stderr = getattr(fallback_exc, "stderr", "")
@@ -1327,8 +1347,8 @@ class LaneBridge:
         if BLOCKED_BY_OVERLAY in str(last_error) and self._offer_dialog():
             self._inbound_deferred = True
             return False
-        log.error("inject failed after %d attempts: error=%s %s", INJECT_ATTEMPTS,
-                  type(last_error).__name__, message_metadata(text))
+        log.error("inject failed after %d attempts: error=%s message=%s %s", INJECT_ATTEMPTS,
+                  type(last_error).__name__, str(last_error)[:300], message_metadata(text))
         self._defer_or_notify_inject_failure("generic", text, str(last_error))
         return False
 
@@ -1603,12 +1623,17 @@ class LaneBridge:
                     "open (for example a Claude Code prompt) and Escape could not close it, so "
                     f"nothing was typed after {INJECT_ATTEMPTS} attempts.\n\n"
                     f"Message: {preview}\n{reason}\n\n"
-                    "Please clear the dialog in the tmux pane yourself, then send it again.")
+                    + ("The transcript is above in this chat.\n\n"
+                       if "[voice transcript" in text else "")
+                    + "Please clear the dialog in the tmux pane yourself, then send it again.")
         else:
             body = ("⚠️ Couldn't deliver your message to the agent session — the write to tmux "
                     f"failed after {INJECT_ATTEMPTS} attempts.\n\n"
                     f"Message: {preview}\n{reason}\n\n"
-                    "The agent may be frozen. Check the tmux pane, then send it again.")
+                    + ("The transcript is above in this chat.\n\n"
+                       if text.startswith("[voice transcript") or "\n[voice transcript" in text
+                       else "")
+                    + "The agent may be frozen. Check the tmux pane, then send it again.")
         try:
             self.tg.send_message(self.key.chat_id, body)
             log.info("inject failure reported to the owner %s", message_metadata(text))

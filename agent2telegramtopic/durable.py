@@ -566,6 +566,19 @@ class DurableInbox(_DurableStore):
         with self._thread_lock:
             return self._pending_records()
 
+    def update(self, record_id: str, update: dict) -> None:
+        if not isinstance(update, dict):
+            raise TypeError("update must be a dict")
+        with self._thread_lock:
+            path = self._pending_path(record_id)
+            data = self._read_data(path)
+            record = _record_from_data(data, "inbox")
+            if record.status != "pending":
+                raise InvalidTransitionError(f"record {record_id} is not pending")
+            data["update"] = update
+            data["updated_ns"] = time.time_ns()
+            self._write_record(path, data, replacing=True)
+
     def done(self, record_id: str) -> None:
         with self._thread_lock:
             path = self._pending_path(record_id)

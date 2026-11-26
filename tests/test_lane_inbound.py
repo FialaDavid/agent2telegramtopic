@@ -56,18 +56,21 @@ def make_lane(tmp_path: Path, key=LaneKey(44, 12), client=None):
     return lane
 
 
-def test_injection_retries_and_notifies_once_in_own_topic(tmp_path):
+def test_injection_retries_and_notifies_once_in_own_topic(tmp_path, caplog):
     tg = FakeTelegram()
     lane = make_lane(tmp_path, client=tg)
     lane._session = FakeSession([OSError("busy"), OSError("busy"), OSError("busy")])
     assert lane._inject("hello") is False
     assert len(lane._session.calls) == INJECT_ATTEMPTS
+    assert "message=busy" in caplog.text
+    assert "hello" not in caplog.text
     assert len(tg.calls) == 1
     assert tg.calls[0][2] == {"chat_id": 44, "message_thread_id": 12}
     assert "failed after 3 attempts" in tg.calls[0][1]
 
     lane._session = FakeSession([SessionError(BLOCKED_BY_OVERLAY)] * INJECT_ATTEMPTS)
     assert lane._inject("again") is False
+    assert f"message={BLOCKED_BY_OVERLAY}" in caplog.text
     assert "interactive dialog" in tg.calls[-1][1]
 
 
@@ -183,6 +186,40 @@ def test_durable_inject_failure_notifies_once_when_dead_lettered(tmp_path):
         assert len(tg.calls) == (1 if attempt + 1 == INBOUND_MAX_ATTEMPTS else 0)
     assert "Couldn't deliver your message" in tg.calls[0][1]
     assert inbox.dead_letters()[0].record_id == rid
+    lane._stop.set()
+
+
+def test_voice_replay_reuses_persisted_transcript_and_notifies_once(tmp_path, monkeypatch):
+    tg = FakeTelegram()
+    lane = make_lane(tmp_path, client=tg)
+    lane.cfg.elevenlabs_api_key = "fake-key"
+    lane._voice_on = True
+    lane._voice_transcripts_on = True
+    transcribed = []
+    echoed = []
+    monkeypatch.setattr(lane.tg, "get_file_path", lambda _file_id: "voice.ogg")
+    monkeypatch.setattr(lane.tg, "download", lambda _path: b"VOICE-BYTES")
+    monkeypatch.setattr(stt, "transcribe", lambda *_a, **_k: transcribed.append(1) or "recognized words")
+    lane._echo_voice_transcript = lambda *_a: echoed.append(1)
+    lane._session = FakeSession([OSError("busy")] * INJECT_ATTEMPTS * INBOUND_MAX_ATTEMPTS)
+    inbox = lane._ensure_inbox()
+    rid = inbox.reserve({"update_id": 75, "message": {
+        "message_id": 9, "voice": {"file_id": "voice", "file_size": 12}}})
+
+    for round_number in range(INBOUND_MAX_ATTEMPTS):
+        lane._submit_inbound_update(inbox.pending()[0].update, rid)
+        lane._inbound_queue.join()
+        if round_number + 1 < INBOUND_MAX_ATTEMPTS:
+            assert [record.record_id for record in inbox.pending()] == [rid]
+
+    assert transcribed == [1]
+    assert echoed == [1]
+    assert inbox.pending() == []
+    assert inbox.dead_letters()[0].update["_a2tt_voice_transcript"] == "recognized words"
+    notices = [body for _chat, body, _reply in tg.calls if "Couldn't deliver your message" in body]
+    assert len(notices) == 1
+    assert "transcript is above in this chat" in notices[0]
+    assert len(lane._session.calls) == INJECT_ATTEMPTS * INBOUND_MAX_ATTEMPTS
     lane._stop.set()
 
 
