@@ -1,6 +1,7 @@
 """Spoken replies come from ElevenLabs only: with a key the audio is requested from ElevenLabs,
 without one the reply falls back to text and no other speech engine is tried."""
 from pathlib import Path
+import urllib.error
 from unittest.mock import patch
 
 from agent2telegramtopic.config import Config
@@ -52,3 +53,25 @@ def test_without_a_key_no_voice_is_produced_and_no_local_engine_runs(tmp_path):
         assert not lane._try_send_voice("Hello there.")
     run.assert_not_called()
     assert not client.voices
+
+
+def test_tts_http_failure_logs_status_without_reply_text(tmp_path, caplog):
+    cfg = Config("el-keyed", "codex", frozenset({1}), elevenlabs_api_key="sk_" + "x" * 24,
+                 tts_voice_id="VOICE9")
+    lane, client = make_lane(tmp_path, LaneKey(55, 7), config=cfg)
+
+    class _FailingOpener:
+        def open(self, req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 401, "quota_exceeded", {}, None)
+
+    reply = "PRIVATE_REPLY_TEXT"
+    with patch("agent2telegramtopic.lane.shutil.which", return_value="/usr/bin/ffmpeg"), \
+         patch("agent2telegramtopic.tts.urllib.request.build_opener", return_value=_FailingOpener()), \
+         patch("agent2telegramtopic.lane.subprocess.run") as run:
+        assert not lane._try_send_voice(reply)
+
+    record = next(record for record in caplog.records if "voice reply TTS failed" in record.message)
+    assert "HTTP 401" in record.message
+    assert reply not in record.message
+    assert not client.voices
+    run.assert_not_called()

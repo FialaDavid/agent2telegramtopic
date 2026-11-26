@@ -2787,7 +2787,8 @@ class LaneBridge:
                     spoken, api_key=self._elevenlabs_key(), voice_id=self.cfg.tts_voice_id,
                     model_id=self.cfg.tts_model_id)
         except Exception as e:
-            log.warning("voice reply TTS failed: error=%s %s", type(e).__name__,
+            reason = f" reason={str(e)[:300]}" if isinstance(e, tts.TTSError) else ""
+            log.warning("voice reply TTS failed: error=%s%s %s", type(e).__name__, reason,
                         message_metadata(text, kind="voice"))
             return False
         tmpdir = tempfile.mkdtemp(prefix="a2tt_voice_")
