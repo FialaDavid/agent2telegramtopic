@@ -1,7 +1,7 @@
 # Ported from agent2telegram stt.py (MIT).
 """Optional speech-to-text for Telegram voice messages.
 
-Currently supports **ElevenLabs Scribe** (`scribe_v1`). It is enabled only when the user
+Currently supports **ElevenLabs Scribe** (`scribe_v2`). It is enabled only when the user
 provides their own API key (``elevenlabs_api_key`` in config or ``ELEVENLABS_API_KEY`` in
 the environment) — there is no shared/default key and no third-party Python dependency:
 the multipart upload is built by hand on top of ``urllib``.
@@ -20,7 +20,7 @@ import uuid
 log = logging.getLogger("agent2telegramtopic.stt")
 
 ELEVENLABS_URL = "https://api.elevenlabs.io/v1/speech-to-text"
-MODEL_ID = "scribe_v1"
+MODEL_ID = "scribe_v2"
 TRANSIENT_BACKOFFS = (1.0, 3.0)
 
 
@@ -82,14 +82,15 @@ def _is_retryable_http(err: urllib.error.HTTPError) -> bool:
     return 500 <= err.code <= 599
 
 
-def _multipart(fields: dict[str, str], filename: str, audio: bytes,
+def _multipart(fields: dict[str, str | list[str]], filename: str, audio: bytes,
                content_type: str = "audio/ogg") -> tuple[str, bytes]:
     boundary = "----a2t" + uuid.uuid4().hex
     parts: list[bytes] = []
     for name, value in fields.items():
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
-        )
+        for item in value if isinstance(value, list) else [value]:
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{item}\r\n'.encode()
+            )
     parts.append(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
         f'Content-Type: {content_type}\r\n\r\n'.encode()
@@ -101,6 +102,7 @@ def _multipart(fields: dict[str, str], filename: str, audio: bytes,
 
 def transcribe_elevenlabs(audio: bytes, *, api_key: str, filename: str = "voice.ogg",
                           language: str | None = None,
+                          keyterms: list[str] | tuple[str, ...] = (),
                           opener=None, timeout: float = 120,
                           retry_backoffs: tuple[float, ...] = TRANSIENT_BACKOFFS,
                           sleeper=time.sleep) -> str:
@@ -115,6 +117,8 @@ def transcribe_elevenlabs(audio: bytes, *, api_key: str, filename: str = "voice.
     pole = {"model_id": MODEL_ID}
     if language:
         pole["language_code"] = language
+    if keyterms:
+        pole["keyterms"] = list(keyterms)
     boundary, body = _multipart(pole, filename, audio)
     req = urllib.request.Request(
         ELEVENLABS_URL,
@@ -176,6 +180,8 @@ def looks_like_api_key(key: str) -> bool:
 
 
 def transcribe(audio: bytes, *, api_key: str, filename: str = "voice.ogg",
-               language: str | None = None) -> str:
+               language: str | None = None,
+               keyterms: list[str] | tuple[str, ...] = ()) -> str:
     """Provider dispatcher (only ElevenLabs Scribe today)."""
-    return transcribe_elevenlabs(audio, api_key=api_key, filename=filename, language=language)
+    return transcribe_elevenlabs(audio, api_key=api_key, filename=filename, language=language,
+                                 keyterms=keyterms)

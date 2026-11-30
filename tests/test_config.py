@@ -27,6 +27,7 @@ def test_config_defaults():
     assert config.background_progress is True
     assert config.inbound_sender_label is False
     assert config.stall_restart_s == 900
+    assert config.stt_keyterms == []
 
 
 FAKE_TOKEN = "1234567:fake-token-for-tests-only-aaaaaaaaaaaa"
@@ -92,6 +93,9 @@ def test_elevenlabs_key_comes_from_environment_when_not_in_file(monkeypatch):
     {"background_progress": "yes"}, {"background_progress": 1},
     {"inbound_sender_label": "yes"}, {"inbound_sender_label": 0},
     {"stt_fallback_cmd": "python3 script.py"},
+    {"stt_keyterms": "Honča"}, {"stt_keyterms": [""]}, {"stt_keyterms": ["x" * 51]},
+    {"stt_keyterms": ["one two three four five six"]}, {"stt_keyterms": ["bad<term"]},
+    {"stt_keyterms": ["term\\name"]}, {"stt_keyterms": ["x"] * 1001},
     {"agent": "other"}, {"allowed_user_ids": []}, {"allowed_user_ids": ["7"]}, {"token": ""},
     {"claude_cmd": ""},
 ])

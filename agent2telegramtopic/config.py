@@ -23,6 +23,7 @@ class Config:
     elevenlabs_api_key: str = ""
     elevenlabs_language: str = ""
     stt_fallback_cmd: list[str] = field(default_factory=list)
+    stt_keyterms: list[str] = field(default_factory=list)
     tts_speed: float = 1.25
     tts_voice_id: str = "21m00Tcm4TlvDq8ikWAM"
     tts_model_id: str = "eleven_turbo_v2_5"
@@ -67,6 +68,11 @@ class Config:
         if (not isinstance(self.stt_fallback_cmd, list)
                 or any(not isinstance(item, str) or not item.strip() for item in self.stt_fallback_cmd)):
             raise ValueError("'stt_fallback_cmd' must be a list of non-empty strings.")
+        if (not isinstance(self.stt_keyterms, list) or len(self.stt_keyterms) > 1000
+                or any(not isinstance(item, str) or not item.strip() or len(item) > 50
+                       or len(item.split()) > 5 or any(char in item for char in "<>{}[]\\`")
+                       for item in self.stt_keyterms)):
+            raise ValueError("'stt_keyterms' must be a list of up to 1000 non-empty strings, each at most 50 characters and 5 words, without < > { } [ ] \\ or `.")
 
 
 APP_DIRNAME = ".agent2telegramtopic"
@@ -75,12 +81,12 @@ APP_DIRNAME = ".agent2telegramtopic"
 _OPTIONAL_KEYS = {"token", "token_keychain", "elevenlabs_api_key_keychain", "elevenlabs_api_key", "elevenlabs_language", "tts_speed", "tts_voice_id",
                   "tts_model_id", "tts_url", "tts_params", "tts_timeout", "file_marker", "outbox_dirs",
                   "background_progress", "inbound_sender_label", "max_live_lanes", "idle_compact_minutes",
-                  "compact_min_tokens", "claude_cmd", "codex_cmd", "workdir", "stt_fallback_cmd", "stall_restart_s"}
+                  "compact_min_tokens", "claude_cmd", "codex_cmd", "workdir", "stt_fallback_cmd", "stt_keyterms", "stall_restart_s"}
 _REQUIRED_KEYS = {"agent", "allowed_user_ids", "bot_username"}
 _FIELD_KEYS = {"elevenlabs_language", "tts_speed", "tts_voice_id", "tts_model_id", "tts_url", "tts_params",
                "tts_timeout", "file_marker",
                "outbox_dirs", "background_progress", "inbound_sender_label", "max_live_lanes",
-               "idle_compact_minutes", "compact_min_tokens", "stt_fallback_cmd", "stall_restart_s"}
+               "idle_compact_minutes", "compact_min_tokens", "stt_fallback_cmd", "stt_keyterms", "stall_restart_s"}
 
 
 #: Names the config file of one bridge instance (the ``--config`` option sets it for this process

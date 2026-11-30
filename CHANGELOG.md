@@ -5,6 +5,7 @@ All notable changes are documented here, following [Keep a Changelog](https://ke
 ## [Unreleased]
 
 ### Added
+- Voice-note transcription uses Scribe v2 and accepts `stt_keyterms` — names and terms the transcriber should recognise.
 - Keep fenced code blocks intact when splitting Telegram replies, and balance fences when an oversized block needs multiple messages.
 - Add tap-to-answer buttons to agent replies using the `[tg-buttons]` marker.
 - Add `stt_fallback_cmd`: a local transcription command used when ElevenLabs transcription fails; the agent sees the transcript marked as a local fallback.

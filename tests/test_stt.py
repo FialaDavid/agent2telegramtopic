@@ -50,9 +50,23 @@ class STTTests(unittest.TestCase):
         op = _FakeOpener({"text": "x"})
         stt.transcribe_elevenlabs(b"audio", api_key="k", opener=op)
         body = op.last_request.data
-        self.assertIn(b"scribe_v1", body)
+        self.assertIn(b"scribe_v2", body)
         self.assertIn(b'name="file"', body)
         self.assertIn(b"audio", body)
+
+    def test_sends_each_keyterm_as_a_repeated_multipart_field(self):
+        op = _FakeOpener({"text": "x"})
+        stt.transcribe_elevenlabs(b"audio", api_key="k", keyterms=["Honča", "Honcho"], opener=op)
+        body = op.last_request.data
+        self.assertEqual(body.count(b'name="keyterms"'), 2)
+        self.assertIn("Honča".encode(), body)
+        self.assertIn(b"Honcho", body)
+        self.assertIn(b"scribe_v2", body)
+
+    def test_empty_keyterms_are_omitted(self):
+        op = _FakeOpener({"text": "x"})
+        stt.transcribe_elevenlabs(b"audio", api_key="k", opener=op)
+        self.assertNotIn(b'name="keyterms"', op.last_request.data)
 
     def test_sends_api_key_header(self):
         op = _FakeOpener({"text": "x"})

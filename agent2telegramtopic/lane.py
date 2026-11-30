@@ -1122,6 +1122,7 @@ class LaneBridge:
             try:
                 transcript = stt.transcribe(audio, api_key=self._elevenlabs_key(),
                                             language=getattr(self.cfg, "elevenlabs_language", "") or None,
+                                            keyterms=getattr(self.cfg, "stt_keyterms", []),
                                             filename=Path(fp).name or "voice.ogg")
                 if echo:
                     self._echo_voice_transcript(chat_id, message_id, transcript)
