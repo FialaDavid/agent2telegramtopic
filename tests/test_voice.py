@@ -1,7 +1,8 @@
 """Lane-scoped voice reply behavior, adapted from a2t test_voice.py (MIT)."""
-import tempfile
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,7 +10,8 @@ import pytest
 
 from agent2telegramtopic.config import Config
 from agent2telegramtopic.durable import DurableOutbox
-from agent2telegramtopic.lane import LaneBridge, VOICE_MAX_CHARS, VOICE_MODE_HINT
+from agent2telegramtopic.lane import (LaneBridge, VOICE_MAX_CHARS, VOICE_MODE_HINT,
+                                      VOICE_MODE_HINT_TRANSCRIPT, VOICE_SPOKEN_MARKER)
 from agent2telegramtopic.routing import LaneKey, reply_params
 from agent2telegramtopic.telegram import TelegramClient
 
@@ -154,6 +156,63 @@ def test_voice_hint_is_injected_only_when_enabled(tmp_path):
     assert VOICE_MODE_HINT not in lane._session.injected[-1]
 
 
+def test_voice_transcript_hint_has_regex_compatible_prefix(tmp_path):
+    lane, _ = make_lane(tmp_path, LaneKey(55, 7))
+    lane._set_voice_state(True)
+    lane._set_voice_transcripts_state(True)
+    assert lane._handle({"message": {"text": "hello"}})
+    injected = lane._session.injected[-1]
+    assert injected.startswith(VOICE_MODE_HINT_TRANSCRIPT)
+    assert re.sub(r"^\[voice mode ON — [^\]]*\]\s+", "", injected) == "hello"
+
+
+def test_voice_with_transcripts_splits_rich_written_and_spoken_reply(tmp_path):
+    key = LaneKey(55, 7)
+    lane, client = make_lane(tmp_path, key)
+    lane._set_voice_state(True)
+    lane._set_voice_transcripts_state(True)
+    written = "## Summary\n\n| Item | Value |\n| --- | --- |\n| A | 1 |"
+    spoken = "Here is the summary. Item A has value one."
+    attempted = []
+    lane._try_send_voice = lambda text: attempted.append(text) or True
+
+    lane._send_final(f"{written}\n\n{VOICE_SPOKEN_MARKER}\n{spoken}", key="rich-reply")
+    lane._flush_pending()
+
+    assert attempted == [spoken]
+    assert len(client.sent) == 1
+    assert client.sent[0][1] == written
+    assert "| Item | Value |" in client.sent[0][1]
+    assert VOICE_SPOKEN_MARKER not in client.sent[0][1]
+
+
+def test_marked_voice_failure_sends_only_written_reply(tmp_path):
+    lane, client = make_lane(tmp_path, LaneKey(55, 7))
+    lane._set_voice_state(True)
+    lane._set_voice_transcripts_state(True)
+    written = "# Answer\n\n- First\n- Second"
+    spoken = "First and second."
+    attempted = []
+    lane._try_send_voice = lambda text: attempted.append(text) or False
+
+    lane._send_final(f"{written}\n{VOICE_SPOKEN_MARKER}\n{spoken}", key="failed-rich")
+    lane._flush_pending()
+
+    assert attempted == [spoken]
+    assert len(client.sent) == 1
+    assert client.sent[0][1] == f"🗣️→📝 (voice unavailable — sent as text)\n{written}"
+    assert VOICE_SPOKEN_MARKER not in client.sent[0][1]
+    assert spoken not in client.sent[0][1]
+
+
+def test_marked_reply_without_voice_sends_written_only(tmp_path):
+    lane, client = make_lane(tmp_path, LaneKey(55, 7))
+    written = "# Answer"
+    lane._send_final(f"{written}\n{VOICE_SPOKEN_MARKER}\nspoken version", key="plain-rich")
+    lane._flush_pending()
+    assert client.sent[0][1] == written
+
+
 @pytest.mark.parametrize("message", [{"text": ""}, {"caption": ""}])
 def test_empty_text_or_caption_does_not_create_voice_prompt(tmp_path, message):
     lane, _ = make_lane(tmp_path, LaneKey(55, 7))
@@ -173,6 +232,14 @@ def test_voice_hint_counts_toward_inbound_limit(tmp_path):
     assert lane._handle({"message": {"text": text + "x"}})
     assert len(lane._session.injected) == 1
     assert "too long" in client.sent[-1][1].lower()
+
+
+def test_voice_transcripts_off_keeps_original_hint(tmp_path):
+    lane, _ = make_lane(tmp_path, LaneKey(55, 7))
+    lane._set_voice_state(True)
+    assert lane._handle({"message": {"text": "hello"}})
+    assert lane._session.injected[-1].startswith(VOICE_MODE_HINT)
+    assert VOICE_MODE_HINT_TRANSCRIPT not in lane._session.injected[-1]
 
 
 def test_voice_success_replaces_text_and_targets_topic(tmp_path):

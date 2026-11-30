@@ -118,6 +118,14 @@ VOICE_MODE_HINT = (
     "a briefing to listen to while driving), speak it in full — up to about five minutes. "
     "Conversational tone, numbers as words, no markdown, tables, code, file paths or URLs.]"
 )
+VOICE_SPOKEN_MARKER = "<<<SPOKEN>>>"
+VOICE_MODE_HINT_TRANSCRIPT = (
+    "[voice mode ON — with transcript: write your reply TWICE. First the text version in normal "
+    "rich markdown (headings, lists, tables, emphasis allowed) — it is sent as the written "
+    "transcript. Then a line containing only <<<SPOKEN>>> and after it the version to be SPOKEN: "
+    "same content, conversational, short by default (a few sentences, ~20 seconds) unless a long "
+    "narration was asked for, numbers as words, no markdown, tables, code, file paths or URLs.]"
+)
 VOICE_MAX_CHARS = 1200
 
 
@@ -757,7 +765,9 @@ class LaneBridge:
         # Match a2t's attach.py: hint insertion and injection are both conditional on
         # actual user text. An empty text/caption must not become a prompt by itself.
         if text and self._voice_reply_on():
-            text = f"{VOICE_MODE_HINT}\n{text}"
+            hint = (VOICE_MODE_HINT_TRANSCRIPT if self._voice_transcripts_on
+                    else VOICE_MODE_HINT)
+            text = f"{hint}\n{text}"
         if text and self.cfg.inbound_sender_label:
             # Delta: the `language` config key is not ported; "en" is its a2t default.
             text = f"{sender_label(message, getattr(self.cfg, 'language', 'en'))} {text}"
@@ -2868,6 +2878,12 @@ class LaneBridge:
         text, buttons = self._extract_buttons(text)
         contains_file_marker = bool(getattr(self.cfg, "file_marker", "[tg-file]") and
                                     getattr(self.cfg, "file_marker", "[tg-file]").lower() in text.lower())
+        written, spoken = self._split_spoken_reply(text)
+        marked = spoken is not None
+        if marked:
+            spoken = spoken.strip()
+            written = written.strip() or spoken
+            text = written
         if getattr(self.cfg, "file_marker", "[tg-file]") and \
                 getattr(self.cfg, "file_marker", "[tg-file]").lower() in text.lower():
             text, extracted = self._extract_files(text)
@@ -2877,9 +2893,10 @@ class LaneBridge:
         if (not text and not files and not buttons) or (key and key in self._sent_keys):
             return
         if turn_text and text and self._voice_reply_on() and not contains_file_marker and not buttons:
-            if len(text) > VOICE_MAX_CHARS:
+            voice_text = spoken if marked else text
+            if len(voice_text) > VOICE_MAX_CHARS:
                 text = f"{text}\n\n🗣️→📝 (too long to read aloud — sent as text)"
-            elif self._try_send_voice(text):
+            elif self._try_send_voice(voice_text):
                 if self._voice_transcripts_on:
                     outbox = self._ensure_outbox()
                     if outbox is not None:
@@ -2905,6 +2922,14 @@ class LaneBridge:
             return
         if turn_text:
             self._turn_text_sent = True
+
+    @staticmethod
+    def _split_spoken_reply(text: str) -> tuple[str, str | None]:
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if line.strip() == VOICE_SPOKEN_MARKER:
+                return "\n".join(lines[:index]).strip(), "\n".join(lines[index + 1:]).strip()
+        return text, None
 
     def _ensure_outbox(self) -> "DurableOutbox | None":
         # The durable queue remains separate from the user-facing file outbox.
