@@ -36,6 +36,16 @@ def test_claude_ctx_uses_last_assistant_usage_and_cache_fields(tmp_path):
     assert claude_ctx_tokens(path) == 60
 
 
+def test_claude_ctx_uses_newer_compact_boundary_post_tokens(tmp_path):
+    path = write_jsonl(tmp_path / "claude-compact.jsonl", [
+        {"type": "assistant", "message": {"usage": {"input_tokens": 60}}},
+        {"type": "system", "subtype": "compact_boundary", "compactMetadata": {
+            "preTokens": 60, "postTokens": 12,
+        }},
+    ])
+    assert claude_ctx_tokens(path) == 12
+
+
 def test_claude_model_tracks_latest_real_assistant_model(tmp_path):
     path = write_jsonl(tmp_path / "claude-model.jsonl", [
         {"type": "assistant", "message": {"model": "claude-opus-5-5"}},

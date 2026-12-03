@@ -28,10 +28,18 @@ def _json_lines(path: str | Path):
 
 
 def claude_ctx_tokens(path: str | Path) -> int | None:
-    """Return token usage from the latest Claude assistant entry with usage."""
+    """Return the latest Claude context count from usage or compaction metadata."""
     result = None
     for entry in _json_lines(path):
-        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+            metadata = entry.get("compactMetadata")
+            post_tokens = metadata.get("postTokens") if isinstance(metadata, dict) else None
+            if isinstance(post_tokens, (int, float)):
+                result = post_tokens
+            continue
+        if entry.get("type") != "assistant":
             continue
         message = entry.get("message")
         if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
