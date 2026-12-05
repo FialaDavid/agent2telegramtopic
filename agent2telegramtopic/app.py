@@ -99,6 +99,11 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
             existing.last_activity if existing is not None else time.time(),
             existing.last_compact if existing is not None else None,
             existing.ctx_tokens if existing is not None else 0,
+            existing.last_keepalive if existing is not None else None,
+            existing.last_handoff if existing is not None else None,
+            existing.handoff_attempt if existing is not None else None,
+            existing.handoff_pending if existing is not None else False,
+            existing.handoff_phase if existing is not None else None,
         ))
         resume = bool(known_session_id)
         base_cmd = config.claude_cmd if config.agent_kind == "claude-code" else config.codex_cmd

@@ -89,6 +89,46 @@ def test_old_status_constraint_migrates_existing_lanes(tmp_path):
     assert store.get(LaneKey(123, 7)) == waiting
 
 
+def test_schema_migrations_add_handoff_columns_and_are_idempotent(tmp_path):
+    schemas = {
+        "oldest": "CHECK (status IN ('live', 'parked'))",
+        "current": "CHECK (status IN ('live', 'parked', 'waiting', 'archived'))",
+    }
+    for label, check in schemas.items():
+        db_path = tmp_path / f"{label}.db"
+        db = sqlite3.connect(db_path)
+        db.execute(f"""CREATE TABLE lanes (
+            chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, name TEXT NOT NULL,
+            agent TEXT NOT NULL, session_id TEXT NOT NULL,
+            status TEXT NOT NULL {check},
+            busy INTEGER NOT NULL, last_activity REAL NOT NULL, last_compact REAL,
+            ctx_tokens INTEGER NOT NULL, PRIMARY KEY (chat_id, thread_id))""")
+        db.execute("INSERT INTO lanes VALUES (123, 7, 'Build', 'codex', 's', 'parked', 0, 10, NULL, 32000)")
+        db.commit()
+        db.close()
+
+        for _ in range(2):
+            store = LaneStore(db_path)
+            assert store.get(LaneKey(123, 7)) == make_lane(status="parked", session_id="s")
+            columns = {row[1] for row in store._db.execute("PRAGMA table_info(lanes)")}
+            assert {"last_keepalive", "last_handoff", "handoff_attempt", "handoff_pending", "handoff_phase"} <= columns
+
+
+def test_handoff_fields_roundtrip_and_list_projections():
+    store = LaneStore(":memory:")
+    values = dict(last_keepalive=11.0, last_handoff=12.0, handoff_attempt=10.0,
+                  handoff_pending=True, handoff_phase="reset_sent")
+    live = make_lane(**values)
+    waiting = make_lane(thread_id=8, status="waiting", **values)
+    archived = make_lane(thread_id=9, status="archived", **values)
+    for lane in (live, waiting, archived):
+        store.upsert(lane)
+        assert store.get(LaneKey(123, lane.thread_id)) == lane
+    assert store.list_live() == [live]
+    assert store.list_waiting() == [waiting]
+    assert store.list_all() == [live, waiting]
+
+
 def test_waiting_status_persists_across_reopen(tmp_path):
     db_path = tmp_path / "waiting.db"
     lane = make_lane(status="waiting")

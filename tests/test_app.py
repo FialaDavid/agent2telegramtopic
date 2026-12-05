@@ -56,8 +56,13 @@ def test_bridge_creation_persists_lane_row_before_compaction_updates(tmp_path, m
     assert row is not None
     assert row.status == "parked"
     assert row.session_id == ""
+    preserved = replace(row, last_keepalive=1.5, last_handoff=2.5, handoff_attempt=3.5,
+                        handoff_pending=True, handoff_phase="writing")
+    bridge._lane_store.upsert(preserved)
+    recreated = mux.lane_factory(key)
+    assert recreated._lane_store.get(key) == preserved
     bridge._lane_store.mark_compacted(key, 12.0, 345)
-    assert bridge._lane_store.get(key).last_compact == 12.0
+    assert recreated._lane_store.get(key).last_compact == 12.0
 
 
 def test_restart_attach_keeps_launch_argv_and_uses_agent_executable_guard(tmp_path, monkeypatch):

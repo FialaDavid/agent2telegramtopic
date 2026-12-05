@@ -24,6 +24,11 @@ class Lane:
     last_activity: float
     last_compact: float | None
     ctx_tokens: int
+    last_keepalive: float | None = None
+    last_handoff: float | None = None
+    handoff_attempt: float | None = None
+    handoff_pending: bool = False
+    handoff_phase: str | None = None
 
 
 class LaneStore:
@@ -63,6 +68,11 @@ class LaneStore:
                     last_activity REAL NOT NULL,
                     last_compact REAL,
                     ctx_tokens INTEGER NOT NULL,
+                    last_keepalive REAL,
+                    last_handoff REAL,
+                    handoff_attempt REAL,
+                    handoff_pending INTEGER NOT NULL DEFAULT 0,
+                    handoff_phase TEXT,
                     PRIMARY KEY (chat_id, thread_id)
                 )"""
             )
@@ -85,18 +95,33 @@ class LaneStore:
                         last_activity REAL NOT NULL,
                         last_compact REAL,
                         ctx_tokens INTEGER NOT NULL,
+                        last_keepalive REAL,
+                        last_handoff REAL,
+                        handoff_attempt REAL,
+                        handoff_pending INTEGER NOT NULL DEFAULT 0,
+                        handoff_phase TEXT,
                         PRIMARY KEY (chat_id, thread_id)
                     )"""
                 )
                 db.execute(
-                    "INSERT INTO lanes SELECT chat_id, thread_id, name, agent, session_id, "
-                    "status, busy, last_activity, last_compact, ctx_tokens FROM lanes_old"
+                    "INSERT INTO lanes (chat_id, thread_id, name, agent, session_id, status, busy, "
+                    "last_activity, last_compact, ctx_tokens) SELECT chat_id, thread_id, name, agent, "
+                    "session_id, status, busy, last_activity, last_compact, ctx_tokens FROM lanes_old"
                 )
                 db.execute("DROP TABLE lanes_old")
             elif db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lanes_old'").fetchone():
                 # A prior interrupted migration may have committed the rename. Keep
                 # the intact original table rather than silently discarding it.
                 raise sqlite3.DatabaseError("stranded lanes_old table requires recovery")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(lanes)")}
+            for name, declaration in (
+                ("last_keepalive", "REAL"), ("last_handoff", "REAL"),
+                ("handoff_attempt", "REAL"),
+                ("handoff_pending", "INTEGER NOT NULL DEFAULT 0"),
+                ("handoff_phase", "TEXT"),
+            ):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE lanes ADD COLUMN {name} {declaration}")
             # Telegram reaction updates carry no message_thread_id: remember which topic each
             # inbound and outbound message belongs to.
             db.execute(
@@ -129,13 +154,14 @@ class LaneStore:
 
     @staticmethod
     def _lane(row: tuple) -> Lane:
-        return Lane(*row[:6], bool(row[6]), *row[7:])
+        return Lane(*row[:6], bool(row[6]), *row[7:10], *row[10:13], bool(row[13]), row[14])
 
     def get(self, key: LaneKey) -> Lane | None:
         with self._lock, self._connect() as db:
             row = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens FROM lanes "
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, "
+                "handoff_attempt, handoff_pending, handoff_phase FROM lanes "
                 "WHERE chat_id = ? AND thread_id = ?",
                 (key.chat_id, key.thread_id),
             ).fetchone()
@@ -146,16 +172,21 @@ class LaneStore:
             db.execute(
                 """INSERT INTO lanes
                 (chat_id, thread_id, name, agent, session_id, status, busy,
-                 last_activity, last_compact, ctx_tokens)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff,
+                 handoff_attempt, handoff_pending, handoff_phase)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(chat_id, thread_id) DO UPDATE SET
                     name=excluded.name, agent=excluded.agent,
                     session_id=excluded.session_id, status=excluded.status,
                     busy=excluded.busy, last_activity=excluded.last_activity,
-                    last_compact=excluded.last_compact, ctx_tokens=excluded.ctx_tokens""",
+                    last_compact=excluded.last_compact, ctx_tokens=excluded.ctx_tokens,
+                    last_keepalive=excluded.last_keepalive, last_handoff=excluded.last_handoff,
+                    handoff_attempt=excluded.handoff_attempt, handoff_pending=excluded.handoff_pending,
+                    handoff_phase=excluded.handoff_phase""",
                 (lane.chat_id, lane.thread_id, lane.name, lane.agent, lane.session_id,
                  lane.status, int(lane.busy), lane.last_activity, lane.last_compact,
-                 lane.ctx_tokens),
+                 lane.ctx_tokens, lane.last_keepalive, lane.last_handoff, lane.handoff_attempt,
+                 int(lane.handoff_pending), lane.handoff_phase),
             )
         self._changed()
 
@@ -163,7 +194,7 @@ class LaneStore:
         with self._lock, self._connect() as db:
             rows = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens FROM lanes WHERE status = 'live'"
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase FROM lanes WHERE status = 'live'"
             ).fetchall()
         return [self._lane(row) for row in rows]
 
@@ -171,7 +202,7 @@ class LaneStore:
         with self._lock, self._connect() as db:
             rows = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens FROM lanes WHERE status = 'waiting' "
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase FROM lanes WHERE status = 'waiting' "
                 "ORDER BY last_activity"
             ).fetchall()
         return [self._lane(row) for row in rows]
@@ -181,7 +212,7 @@ class LaneStore:
         with self._lock, self._connect() as db:
             rows = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens FROM lanes WHERE status != 'archived' "
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase FROM lanes WHERE status != 'archived' "
                 "ORDER BY chat_id, thread_id"
             ).fetchall()
         return [self._lane(row) for row in rows]
