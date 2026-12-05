@@ -109,7 +109,7 @@ class IdleWatcher:
                     if (current is None
                             or not needs_compact(current, self.clock(),
                                                  self.idle_minutes * 60, self.min_tokens)
-                            or _idle_blocked(current, bridge)):
+                            or _turn_in_progress(current, bridge)):
                         continue
                     done = bridge.compact_internal()
             except Exception:

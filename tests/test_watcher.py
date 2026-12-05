@@ -125,6 +125,37 @@ def test_final_eligibility_check_observes_a_just_finished_user_turn():
     assert bridge.compacts == 0
 
 
+@pytest.mark.parametrize("blocked", ["stall", "dialog"])
+def test_legacy_compaction_ignores_stall_and_open_dialog(blocked):
+    lane = make_lane()
+    key = LaneKey(123, 7)
+    bridge = FakeBridge()
+    bridge._stall_armed = blocked == "stall"
+    bridge._dialog = object() if blocked == "dialog" else None
+    now = [1000 + 46 * 60]
+    watcher, _store = make_watcher([lane], {key: bridge}, now)
+
+    assert watcher.tick() == [key]
+    assert bridge.compacts == 1
+
+
+@pytest.mark.parametrize("blocked", ["closing", "active", "internal"])
+def test_legacy_compaction_still_skips_closing_or_active_turn(blocked):
+    lane = make_lane()
+    key = LaneKey(123, 7)
+    bridge = FakeBridge()
+    bridge._closing = blocked == "closing"
+    bridge._turn_active = threading.Event()
+    if blocked == "active":
+        bridge._turn_active.set()
+    bridge._internal_turn = blocked == "internal"
+    now = [1000 + 46 * 60]
+    watcher, _store = make_watcher([lane], {key: bridge}, now)
+
+    assert watcher.tick() == []
+    assert bridge.compacts == 0
+
+
 def test_44_minutes_under_threshold_and_busy_lanes_are_skipped():
     lanes = [make_lane(thread_id=1), make_lane(thread_id=2),
              make_lane(thread_id=3, busy=True)]

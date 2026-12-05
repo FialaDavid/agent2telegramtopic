@@ -2102,7 +2102,7 @@ class LaneBridge:
     # and step-6 transcript identity.
     def _handle_event(self, ev) -> None:
         if ev.kind == "user":
-            if self._internal_turn:
+            if self._internal_turn and self._internal_kind in ("keepalive", "handoff"):
                 self._turn_from_tg = False
             elif self._is_tg_origin(ev.text):
                 self._turn_from_tg = True

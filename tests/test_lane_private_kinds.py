@@ -207,6 +207,18 @@ def test_handoff_prompt_has_absolute_cwd_and_ordered_headings():
     assert [prompt.index(item) for item in headings] == sorted(prompt.index(item) for item in headings)
 
 
+@pytest.mark.parametrize("kind,expected", [
+    ("compact", True), ("summary", True), ("keepalive", False), ("handoff", False),
+])
+def test_user_event_origin_during_internal_turn_respects_private_kind(tmp_path, kind, expected):
+    lane, _tg, _session, _store, _transcript = bridge(tmp_path, "codex")
+    lane._internal_turn = True
+    lane._internal_kind = kind
+    lane._handle_event(lane_module.readers.Ev("user", text="[TG] hello"))
+
+    assert lane._turn_from_tg is expected
+
+
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])
 @pytest.mark.parametrize("kind", ["summary", "compact"])
 def test_existing_internal_kinds_still_touch_activity(tmp_path, agent, kind):
