@@ -6,6 +6,7 @@ import pytest
 
 import agent2telegramtopic.lane as lane_module
 from agent2telegramtopic.state import Lane, LaneStore
+from agent2telegramtopic.policy import auto_handoff_due
 from test_lane_private_kinds import bridge, successful_records, complete
 
 
@@ -83,6 +84,54 @@ def test_manual_handoff_archives_resets_and_prefixes_next_message(tmp_path, monk
     assert lane._session.injected[-1].endswith("\ncontinue")
     assert lane._handle({"message": {"text": "again", "message_id": 3}})
     assert "This topic continues" not in lane._session.injected[-1]
+    lane._stop.set()
+
+
+def test_pending_handoff_refuses_to_start_without_touching_phase(tmp_path):
+    lane, _tg, session, store, _transcript, _path = setup(tmp_path)
+    store.set_handoff_pending(lane.key, True)
+
+    assert lane._start_handoff() is False
+    assert not session.submitted.is_set()
+    assert session.commands == []
+    assert store.get(lane.key).handoff_phase is None
+    lane._stop.set()
+
+
+def test_manual_handoff_when_already_pending_replies_once_and_is_consumed(tmp_path):
+    lane, tg, session, store, _transcript, _path = setup(tmp_path)
+    store.set_handoff_pending(lane.key, True)
+
+    assert lane._handle({"message": {"text": "/handoff", "message_id": 1}}) is True
+
+    assert tg.messages == [(lane.key, "ℹ️ Already handed off; the next message continues from HANDOFF.md.")]
+    assert tg.options == [{"disable_notification": True}]
+    assert session.injected == []
+    assert session.commands == []
+    assert not session.submitted.is_set()
+    lane._stop.set()
+
+
+def test_manual_handoff_marks_idle_period_attempt(tmp_path, monkeypatch):
+    lane, _tg, _session, store, _transcript, _path = setup(tmp_path)
+
+    class ThreadStub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(lane_module.threading, "Thread", ThreadStub)
+    assert lane._handle({"message": {"text": "/handoff", "message_id": 1}}) is True
+
+    row = store.get(lane.key)
+    assert row.handoff_attempt == row.last_activity
+    assert not auto_handoff_due(
+        now=row.last_activity + 7200, last_activity=row.last_activity,
+        ctx=92000, handoff_attempt=row.handoff_attempt, handoff_phase=None,
+        compact_min_tokens=30000, handoff_idle_hours=1,
+        handoff_ctx_tokens=0, idle_compact_minutes=0)
     lane._stop.set()
 
 

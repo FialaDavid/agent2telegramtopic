@@ -873,7 +873,16 @@ class LaneBridge:
         if cmd == "new":
             return self._cmd_new(chat_id)
         if cmd == "handoff":
-            if not self._start_handoff():
+            lane_row = self._lane_store.get(self.key) if self._lane_store is not None else None
+            if lane_row is not None and lane_row.handoff_pending:
+                self.tg.send_message(chat_id,
+                    "ℹ️ Already handed off; the next message continues from HANDOFF.md.",
+                    disable_notification=True)
+                return True
+            if self._start_handoff():
+                if self._lane_store is not None and lane_row is not None:
+                    self._lane_store.set_handoff_attempt(self.key, lane_row.last_activity)
+            else:
                 self.tg.send_message(chat_id, "⏳ The agent is busy; try /handoff when it is idle.",
                                      disable_notification=True)
             return True
@@ -1028,7 +1037,8 @@ class LaneBridge:
             lane_row = self._lane_store.get(self.key) if self._lane_store is not None else None
             if (self._closing or self._handoff_active or self._turn_active.is_set()
                     or self._internal_turn or (lane_row is not None and
-                    (lane_row.busy or lane_row.handoff_phase is not None))):
+                    (lane_row.busy or lane_row.handoff_phase is not None
+                     or lane_row.handoff_pending))):
                 return False
             if self._lane_store is not None:
                 self._lane_store.set_handoff_phase(self.key, "writing")
