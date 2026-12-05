@@ -309,7 +309,9 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
                       idle_minutes=config.idle_compact_minutes,
                       idle_compact_enabled=not any((config.keepalive_minutes, config.handoff_idle_hours,
                                                     config.handoff_ctx_tokens)),
-                      keepalive_minutes=config.keepalive_minutes)
+                      keepalive_minutes=config.keepalive_minutes,
+                      handoff_idle_hours=config.handoff_idle_hours,
+                      handoff_ctx_tokens=config.handoff_ctx_tokens)
     multiplexer_ref["mux"] = mux
     mux.status_writer = StatusWriter(status_file(config.bot_name), config, config_file(), lane_store, root)
     return mux

@@ -355,3 +355,87 @@ def test_keepalive_runs_at_interval_then_waits_from_last_keepalive(tmp_path, mon
     watcher.tick()
     assert session.submitted.wait(1)
     assert len(session.commands) == 2
+
+
+@pytest.mark.parametrize("mode", ["hours", "context"])
+def test_automatic_handoff_persists_attempt_and_runs_once_across_restart(tmp_path, mode):
+    class HandoffBridge(FakeBridge):
+        def __init__(self):
+            super().__init__(ctx=90000)
+            self.started = 0
+            self.keepalives = 0
+            self._turn_active = threading.Event()
+            self._closing = False
+            self._stall_armed = False
+            self._dialog = None
+            self._internal_lock = threading.RLock()
+
+        def _ensure_inbox(self):
+            return None
+
+        def _start_handoff(self):
+            row = store.get(key)
+            assert row.handoff_attempt == row.last_activity
+            self.started += 1
+
+        def keepalive_internal(self):
+            self.keepalives += 1
+
+    key = LaneKey(123, 90)
+    db = tmp_path / "lanes.db"
+    store = LaneStore(db)
+    store.upsert(make_lane(thread_id=90, last_activity=1000))
+    bridge = HandoffBridge()
+    now = [1000 + (7200 if mode == "hours" else 45 * 60)]
+    watcher = IdleWatcher(store, lambda _key: bridge, lambda b: b.ctx,
+                          idle_minutes=45, min_tokens=30000,
+                              enabled=False,
+                          handoff_idle_hours=2 if mode == "hours" else 0,
+                          handoff_ctx_tokens=80000 if mode == "context" else 0,
+                          keepalive_minutes=1, clock=lambda: now[0],
+                          owned_live=lambda _key, _bridge: True)
+    assert watcher.tick() == []
+    assert bridge.started == 1
+    assert getattr(bridge, "keepalives", 0) == 0
+    assert watcher.tick() == []
+    assert bridge.started == 1
+
+    store._db.close()
+    restarted_store = LaneStore(db)
+    store = restarted_store
+    restarted = IdleWatcher(restarted_store, lambda _key: bridge, lambda b: b.ctx,
+                            idle_minutes=45, min_tokens=30000,
+                            enabled=False,
+                            handoff_idle_hours=2 if mode == "hours" else 0,
+                            handoff_ctx_tokens=80000 if mode == "context" else 0,
+                            clock=lambda: now[0], owned_live=lambda _key, _bridge: True)
+    restarted.tick()
+    assert bridge.started == 1
+
+    restarted_store.touch(key, now[0])
+    now[0] += 7200 if mode == "hours" else 45 * 60
+    restarted.tick()
+    assert bridge.started == 2
+
+
+@pytest.mark.parametrize("ctx", [None, 29999])
+def test_automatic_handoff_skips_unknown_or_low_context(tmp_path, ctx):
+    class Bridge(FakeBridge):
+        def __init__(self):
+            super().__init__()
+            self._turn_active = threading.Event()
+            self._closing = self._stall_armed = False
+            self._dialog = None
+            self.starts = 0
+        def _ensure_inbox(self): return None
+        def _start_handoff(self): self.starts += 1
+
+    key = LaneKey(123, 91)
+    store = LaneStore(tmp_path / "unknown.db")
+    store.upsert(make_lane(thread_id=91, last_activity=1000))
+    bridge = Bridge()
+    watcher = IdleWatcher(store, lambda _key: bridge, lambda _b: ctx,
+                          handoff_idle_hours=1, clock=lambda: 5000,
+                          owned_live=lambda _key, _bridge: True)
+    watcher.tick()
+    assert bridge.starts == 0

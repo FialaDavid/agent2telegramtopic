@@ -1,4 +1,5 @@
-from agent2telegramtopic.policy import choose_eviction, keepalive_due, needs_compact, should_compact_before_park
+from agent2telegramtopic.policy import (auto_handoff_due, choose_eviction, keepalive_due,
+                                        needs_compact, should_compact_before_park)
 from agent2telegramtopic.config import Config
 from agent2telegramtopic.state import Lane
 
@@ -67,3 +68,20 @@ def test_keepalive_due_obeys_interval_handoff_and_phase():
     assert not keepalive_due(2200, 1000, None, 1000, 10, None)
     assert not keepalive_due(2200, 1000, None, None, 10, "writing")
     assert not keepalive_due(2200, 1000, None, None, 0, None)
+
+
+def test_auto_handoff_due_idle_context_and_eligibility():
+    base = dict(last_activity=1000, ctx=MIN_TOKENS, handoff_attempt=None,
+                handoff_phase=None, compact_min_tokens=MIN_TOKENS,
+                handoff_idle_hours=2, handoff_ctx_tokens=90000,
+                idle_compact_minutes=45)
+    assert auto_handoff_due(8200, **base)  # idle-hours trigger
+    ctx = {**base, "handoff_idle_hours": 0, "handoff_ctx_tokens": MIN_TOKENS}
+    assert auto_handoff_due(3700, **ctx)
+    assert not auto_handoff_due(3699.9, **ctx)
+    assert not auto_handoff_due(8200, **{**base, "ctx": MIN_TOKENS - 1})
+    assert not auto_handoff_due(8200, **{**base, "ctx": None})
+    assert not auto_handoff_due(8200, **{**base, "handoff_attempt": 1000})
+    assert not auto_handoff_due(8200, **{**base, "handoff_phase": "writing"})
+    assert not auto_handoff_due(999999, **{**base, "handoff_idle_hours": 0,
+                                           "handoff_ctx_tokens": 0})

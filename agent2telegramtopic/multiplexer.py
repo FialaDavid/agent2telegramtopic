@@ -28,6 +28,7 @@ class Multiplexer:
                  compact_min_tokens: int = 30000, idle_minutes: int = 45,
                  idle_compact_enabled: bool = True,
                  keepalive_minutes: int = 0,
+                 handoff_idle_hours: float = 0, handoff_ctx_tokens: int = 0,
                  watcher_interval: float = 60.0):
         self.tg = client
         self.client = client
@@ -64,6 +65,8 @@ class Multiplexer:
         self.idle_minutes = idle_minutes
         self.idle_compact_enabled = idle_compact_enabled
         self.keepalive_minutes = keepalive_minutes
+        self.handoff_idle_hours = handoff_idle_hours
+        self.handoff_ctx_tokens = handoff_ctx_tokens
         self.watcher_interval = watcher_interval
         self._slot_wakeup = threading.Event()
         self._slot_thread = None
@@ -171,6 +174,8 @@ class Multiplexer:
             min_tokens=self.compact_min_tokens,
             enabled=self.idle_compact_enabled,
             keepalive_minutes=self.keepalive_minutes,
+            handoff_idle_hours=self.handoff_idle_hours,
+            handoff_ctx_tokens=self.handoff_ctx_tokens,
             owned_live=lambda key, bridge: (key in self._started_lanes
                                             and key not in self._outbound_started_lanes
                                             and self._lanes.get(key) is bridge),

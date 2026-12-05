@@ -262,6 +262,12 @@ class LaneStore:
                        (ts, key.chat_id, key.thread_id))
         self._changed()
 
+    def set_handoff_attempt(self, key: LaneKey, ts: float) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE lanes SET handoff_attempt = ? WHERE chat_id = ? AND thread_id = ?",
+                       (ts, key.chat_id, key.thread_id))
+        self._changed()
+
     def set_handoff_pending(self, key: LaneKey, pending: bool) -> None:
         with self._lock, self._connect() as db:
             db.execute("UPDATE lanes SET handoff_pending = ? WHERE chat_id = ? AND thread_id = ?",

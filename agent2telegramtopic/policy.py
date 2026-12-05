@@ -38,3 +38,23 @@ def keepalive_due(now: float, last_activity: float, last_keepalive: float | None
         return False
     last_idle_marker = max(last_activity, last_keepalive if last_keepalive is not None else -math.inf)
     return now - last_idle_marker >= keepalive_minutes * 60
+
+
+def handoff_eligible(ctx: int | None, handoff_attempt: float | None,
+                     last_activity: float, handoff_phase: str | None,
+                     compact_min_tokens: int) -> bool:
+    return (handoff_phase is None and ctx is not None and ctx >= compact_min_tokens
+            and handoff_attempt != last_activity)
+
+
+def auto_handoff_due(now: float, last_activity: float, ctx: int | None,
+                     handoff_attempt: float | None, handoff_phase: str | None,
+                     compact_min_tokens: int, handoff_idle_hours: float,
+                     handoff_ctx_tokens: int, idle_compact_minutes: int) -> bool:
+    if not handoff_eligible(ctx, handoff_attempt, last_activity,
+                            handoff_phase, compact_min_tokens):
+        return False
+    idle = now - last_activity
+    return ((handoff_idle_hours > 0 and idle >= handoff_idle_hours * 3600)
+            or (handoff_ctx_tokens > 0 and ctx >= handoff_ctx_tokens
+                and idle >= idle_compact_minutes * 60))
