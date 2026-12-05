@@ -80,6 +80,7 @@ OUTBOX_MAX_ATTEMPTS = 3
 IDLE_DONE = 90.0
 IDLE_DONE_HOOKED = 600.0
 INTERNAL_COMMAND_TIMEOUT = 300.0
+CLOSE_SUMMARY_STOP_GRACE = 3.0
 CLOSE_SUMMARY_PROMPT = (
     "This topic is being closed and archived. Reply with a short plain-text summary, max 12 "
     "lines, in the language of the conversation: what it was about, the outcome, and any open "
@@ -410,6 +411,7 @@ class LaneBridge:
         self._summary_text = ""
         self._summary_error = None
         self._summary_final_seen = False
+        self._summary_stop_deadline = None
         self._internal_turn_done = threading.Event()
         self._internal_lock = threading.RLock()
         self._internal_deadline = None
@@ -1208,6 +1210,7 @@ class LaneBridge:
             self._summary_text = ""
             self._summary_error = None
             self._summary_final_seen = False
+            self._summary_stop_deadline = None
             if self._compact_done:
                 try:
                     self._compact_done.unlink()
@@ -2580,7 +2583,14 @@ class LaneBridge:
                     self._finish_turn()
             elif (self._internal_turn and self.agent == "claude-code" and self._internal_kind == "summary"
                     and self._turn_end is not None and self._turn_end.exists()):
-                self._end_turn()
+                now = time.monotonic()
+                if self._summary_stop_deadline is None:
+                    self._summary_stop_deadline = now + CLOSE_SUMMARY_STOP_GRACE
+                size = (self._transcript.stat().st_size
+                        if self._transcript and self._transcript.exists() else self._tpos)
+                complete = bool(self._summary_text) and size == self._tpos
+                if self._summary_error or complete or now >= self._summary_stop_deadline:
+                    self._end_turn()
             elif self._pending_turn_end:
                 if self._turn_begun_at and time.monotonic() - self._turn_begun_at < SUSPICIOUS_TURN_SECONDS:
                     log.warning("turn ending after %.1fs — too fast for real work; either a "

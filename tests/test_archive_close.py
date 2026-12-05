@@ -152,6 +152,54 @@ def test_close_archives_the_topic_with_the_agents_summary(world, tmp_path, agent
     assert len(client.sent) == 0
 
 
+@pytest.mark.parametrize("write_mode", ["record", "newline"])
+def test_close_waits_for_late_claude_summary_record(world, tmp_path, write_mode):
+    mux, bridge, client = world("claude-code", answer="Exact agent summary.")
+    session = bridge._session
+
+    def delayed_summary(text):
+        bridge._turn_end.touch()
+        stamp = "2026-11-01T10:00:00Z"
+        record = json.dumps({"type": "assistant", "uuid": "late-summary", "timestamp": stamp,
+                             "message": {"content": [{"type": "text", "text": "Exact agent summary."}]}})
+        def append():
+            time.sleep(0.5)
+            with bridge._transcript.open("ab") as stream:
+                stream.write(record.encode())
+                stream.flush()
+                if write_mode == "newline":
+                    time.sleep(0.5)
+                stream.write(b"\n")
+        threading.Thread(target=append, daemon=True).start()
+
+    session.send_command = delayed_summary
+    bridge._on_close(KEY)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and mux.lane_store.get(KEY).status != "archived":
+        time.sleep(0.02)
+
+    (record,) = records(tmp_path)
+    assert record["summary"] == "Exact agent summary."
+    assert client.sent == []
+
+
+def test_close_empty_claude_summary_finishes_within_grace(world, tmp_path):
+    mux, bridge, client = world("claude-code", answer=None)
+    bridge._session.send_command = lambda text: bridge._turn_end.touch()
+    start = time.monotonic()
+    bridge._on_close(KEY)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and mux.lane_store.get(KEY).status != "archived":
+        time.sleep(0.02)
+    elapsed = time.monotonic() - start
+
+    (record,) = records(tmp_path)
+    assert record["summary"] is None
+    assert record["summary_error"] == "the agent returned no summary"
+    assert elapsed < 4
+    assert client.sent == []
+
+
 def test_renew_archives_summary_resets_session_and_keeps_lane_live(world, tmp_path):
     mux, bridge, client = world("claude-code")
     bridge._handle_command("/renew", KEY.chat_id)
