@@ -106,7 +106,8 @@ class Multiplexer:
                     if action == "close":
                         callback = getattr(lane, "_on_close", None)
                         if callable(callback):
-                            callback(key)
+                            threading.Thread(target=self._close_lane_after_handoff,
+                                             args=(key, lane, callback), daemon=True).start()
                     elif action == "send":
                         text = request.get("text")
                         requested_at = request.get("requested_at")
@@ -148,6 +149,9 @@ class Multiplexer:
                     self.log.exception("could not process control request %s", path.name)
 
     def _restart_lane(self, key, lane):
+        released = getattr(lane, "_handoff_released", None)
+        if released is not None:
+            released.wait()
         try:
             self.client.send_message(key, "🔄 Session restarted from the dashboard (the conversation continues).",
                                      parse_mode=None)
@@ -162,6 +166,12 @@ class Multiplexer:
                 self.log.exception("could not post restart failure notice for %s", key)
             return
         self._slot_wakeup.set()
+
+    def _close_lane_after_handoff(self, key, lane, callback):
+        released = getattr(lane, "_handoff_released", None)
+        if released is not None:
+            released.wait()
+        callback(key)
 
     def _idle_watcher_loop(self):
         from .watcher import IdleWatcher
@@ -395,6 +405,8 @@ class Multiplexer:
                         for live_row in live:
                             candidate = self._lane(routing.LaneKey(live_row.chat_id, live_row.thread_id))
                             if (not live_row.busy and not getattr(candidate, "_internal_turn", False)
+                                    and not getattr(candidate, "_handoff_active", False)
+                                    and live_row.handoff_phase is None
                                     and not getattr(candidate, "_turn_active", threading.Event()).is_set()
                                     and not getattr(candidate, "_inbound_processing", threading.Event()).is_set()):
                                 idle.append(live_row)
@@ -419,6 +431,8 @@ class Multiplexer:
                             continue
                         with victim_lane._inbound_worker_lock:
                             if (current is None or current.busy
+                                    or getattr(victim_lane, "_handoff_active", False)
+                                    or current.handoff_phase is not None
                                     or getattr(victim_lane, "_internal_turn", False)
                                     or getattr(victim_lane, "_turn_active", threading.Event()).is_set()
                                     or getattr(victim_lane, "_inbound_processing", threading.Event()).is_set()

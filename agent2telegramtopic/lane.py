@@ -1060,7 +1060,7 @@ class LaneBridge:
         self._replay_pending_inbound()
 
     def _handoff_compact_fallback(self, minimum: int | None) -> None:
-        if minimum is None or self._lane_store is None:
+        if self._stop.is_set() or minimum is None or self._lane_store is None:
             return
         try:
             lane_row = self._lane_store.get(self.key)
@@ -1074,12 +1074,27 @@ class LaneBridge:
         started = time.time()
         reset_sent = False
         context = None
+
+        def stop_if_stopping() -> bool:
+            if not self._stop.is_set():
+                return False
+            try:
+                if self._lane_store is not None:
+                    self._lane_store.set_handoff_phase(self.key, None)
+            except Exception:
+                log.warning("could not clear stopped handoff phase", exc_info=True)
+            finally:
+                self._handoff_release()
+            return True
+
         try:
             done = self.handoff_internal()
             if done is None:
                 raise RuntimeError("writer turn could not start")
             if not done.wait(INTERNAL_COMMAND_TIMEOUT + 1):
                 raise RuntimeError("writer turn timed out")
+            if stop_if_stopping():
+                return
             outcome, reply = self.internal_outcome()
             if outcome != "success" or not reply.strip():
                 raise RuntimeError("writer turn did not complete successfully")
@@ -1122,6 +1137,8 @@ class LaneBridge:
                 raise RuntimeError("archive failed") from exc
             if self._lane_store is not None:
                 self._lane_store.set_handoff_phase(self.key, "reset_sent")
+            if stop_if_stopping():
+                return
             try:
                 self._send_reset()
             except Exception:
@@ -1414,6 +1431,8 @@ class LaneBridge:
 
     def _begin_internal_turn(self, kind: str, command: str) -> threading.Event | None:
         with self._internal_lock:
+            if self._stop.is_set():
+                return None
             if self._turn_active.is_set():
                 return None
             self._consume_turn_end()
@@ -1427,7 +1446,6 @@ class LaneBridge:
             self._internal_compaction_succeeded = False
             self._internal_compaction_noop = False
             self._internal_kind = kind
-            self._internal_timed_out = False
             self._summary_text = ""
             self._summary_error = None
             self._summary_final_seen = False

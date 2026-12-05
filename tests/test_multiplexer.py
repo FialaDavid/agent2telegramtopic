@@ -1221,6 +1221,49 @@ def test_eviction_skips_lane_with_accepted_pending_inbox_work(tmp_path):
     assert waiting not in lanes
 
 
+def test_eviction_skips_handoff_reserved_lanes_and_uses_other_idle_lane(tmp_path):
+    from agent2telegramtopic.state import Lane, LaneStore
+    store = LaneStore(tmp_path / "eviction-handoff.db")
+    active, writing, idle, waiting = (LaneKey(123, n) for n in (1, 2, 3, 4))
+    for key, phase in ((active, None), (writing, "writing"), (idle, None)):
+        store.upsert(Lane(key.chat_id, key.thread_id, "topic", "codex", "s", "live", False,
+                          float(key.thread_id), None, 0, handoff_phase=phase))
+    store.upsert(Lane(123, 4, "waiting", "codex", "w", "waiting", False, 4, None, 0))
+    client, lanes = Client(), {}
+    class Session:
+        def __init__(self): self.closed = False
+        def close(self): self.closed = True
+    def factory(key):
+        lane = LaneBridge(client, key, tmp_path / str(key.thread_id) / "sent",
+                          tmp_path / str(key.thread_id) / "queue", lane_store=store)
+        lane._session = Session()
+        lane._replay_pending_inbound = lambda: None
+        lane._outbound_loop = lambda: None
+        lane._typing_loop = lambda: None
+        lane._activate_session = lambda: None
+        lanes[key] = lane
+        return lane
+    mux = Multiplexer(client, {8}, tmp_path / "bot", factory, lane_store=store,
+                      max_live=3, compact_min_tokens=100)
+    mux._lane(active)._handoff_active = True
+    for key in (active, writing, idle):
+        mux._lane(key)
+    original_wait = mux._slot_wakeup.wait
+    waits = [0]
+    def one_pass(_timeout):
+        waits[0] += 1
+        if waits[0] > 1: mux._stop.set()
+        return True
+    mux._slot_wakeup.wait = one_pass
+    mux._slot_loop()
+    mux._slot_wakeup.wait = original_wait
+    assert lanes[active]._session.closed is False
+    assert lanes[writing]._session.closed is False
+    assert lanes[idle]._session.closed is True
+    assert store.get(active).status == "live"
+    assert store.get(writing).status == "live"
+
+
 def test_update_during_compaction_stays_live_and_is_queued_silently(tmp_path):
     from agent2telegramtopic.state import Lane, LaneStore
     store = LaneStore(tmp_path / "compacting.db")
