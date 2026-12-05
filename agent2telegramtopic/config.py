@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -39,6 +40,10 @@ class Config:
     background_progress: bool = True
     inbound_sender_label: bool = False  # display sender/chat after origin_prefix
     stall_restart_s: int = 900
+    keepalive_minutes: int = 0
+    handoff_idle_hours: int | float = 0
+    handoff_ctx_tokens: int = 0
+    idle_notices: bool = False
 
     def __post_init__(self) -> None:
         if self.agent_kind not in {"claude-code", "codex"}:
@@ -65,6 +70,15 @@ class Config:
             raise ValueError("'inbound_sender_label' must be a boolean.")
         if type(self.stall_restart_s) is not int or self.stall_restart_s < 0:
             raise ValueError("'stall_restart_s' must be a non-negative integer.")
+        if type(self.keepalive_minutes) is not int or self.keepalive_minutes < 0:
+            raise ValueError("'keepalive_minutes' must be a non-negative integer.")
+        if (not isinstance(self.handoff_idle_hours, (int, float)) or isinstance(self.handoff_idle_hours, bool)
+                or not math.isfinite(self.handoff_idle_hours) or self.handoff_idle_hours < 0):
+            raise ValueError("'handoff_idle_hours' must be a finite non-negative number.")
+        if type(self.handoff_ctx_tokens) is not int or self.handoff_ctx_tokens < 0:
+            raise ValueError("'handoff_ctx_tokens' must be a non-negative integer.")
+        if type(self.idle_notices) is not bool:
+            raise ValueError("'idle_notices' must be a boolean.")
         if (not isinstance(self.stt_fallback_cmd, list)
                 or any(not isinstance(item, str) or not item.strip() for item in self.stt_fallback_cmd)):
             raise ValueError("'stt_fallback_cmd' must be a list of non-empty strings.")
@@ -81,12 +95,14 @@ APP_DIRNAME = ".agent2telegramtopic"
 _OPTIONAL_KEYS = {"token", "token_keychain", "elevenlabs_api_key_keychain", "elevenlabs_api_key", "elevenlabs_language", "tts_speed", "tts_voice_id",
                   "tts_model_id", "tts_url", "tts_params", "tts_timeout", "file_marker", "outbox_dirs",
                   "background_progress", "inbound_sender_label", "max_live_lanes", "idle_compact_minutes",
-                  "compact_min_tokens", "claude_cmd", "codex_cmd", "workdir", "stt_fallback_cmd", "stt_keyterms", "stall_restart_s"}
+                  "compact_min_tokens", "claude_cmd", "codex_cmd", "workdir", "stt_fallback_cmd", "stt_keyterms", "stall_restart_s",
+                  "keepalive_minutes", "handoff_idle_hours", "handoff_ctx_tokens", "idle_notices"}
 _REQUIRED_KEYS = {"agent", "allowed_user_ids", "bot_username"}
 _FIELD_KEYS = {"elevenlabs_language", "tts_speed", "tts_voice_id", "tts_model_id", "tts_url", "tts_params",
                "tts_timeout", "file_marker",
                "outbox_dirs", "background_progress", "inbound_sender_label", "max_live_lanes",
-               "idle_compact_minutes", "compact_min_tokens", "stt_fallback_cmd", "stt_keyterms", "stall_restart_s"}
+               "idle_compact_minutes", "compact_min_tokens", "stt_fallback_cmd", "stt_keyterms", "stall_restart_s",
+               "keepalive_minutes", "handoff_idle_hours", "handoff_ctx_tokens", "idle_notices"}
 
 
 #: Names the config file of one bridge instance (the ``--config`` option sets it for this process

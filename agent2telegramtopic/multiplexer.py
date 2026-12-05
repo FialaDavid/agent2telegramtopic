@@ -26,6 +26,7 @@ class Multiplexer:
                  log_=None, lane_states_root: Path | None = None,
                  lane_store=None, max_live: int | None = None,
                  compact_min_tokens: int = 30000, idle_minutes: int = 45,
+                 idle_compact_enabled: bool = True,
                  watcher_interval: float = 60.0):
         self.tg = client
         self.client = client
@@ -60,6 +61,7 @@ class Multiplexer:
         self.max_live = max_live
         self.compact_min_tokens = compact_min_tokens
         self.idle_minutes = idle_minutes
+        self.idle_compact_enabled = idle_compact_enabled
         self.watcher_interval = watcher_interval
         self._slot_wakeup = threading.Event()
         self._slot_thread = None
@@ -165,6 +167,7 @@ class Multiplexer:
             self._idle_ctx_tokens,
             idle_minutes=self.idle_minutes,
             min_tokens=self.compact_min_tokens,
+            enabled=self.idle_compact_enabled,
             log=self.log,
         )
         while not self._stop.wait(self.watcher_interval):

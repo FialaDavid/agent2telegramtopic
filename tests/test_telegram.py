@@ -43,6 +43,64 @@ def test_rich_send_hardens_soft_line_breaks_in_markdown_payload(text, expected):
     assert json.loads(params["rich_message"]) == {"markdown": expected}
 
 
+def test_disable_notification_is_carried_through_rich_legacy_plain_and_retries():
+    calls = []
+    def transport(method, params):
+        calls.append((method, params))
+        if method == "sendRichMessage":
+            return {"ok": False, "error_code": 404, "description": "unavailable"}
+        if params.get("parse_mode") == "Markdown":
+            return {"ok": False, "error_code": 400, "description": "bad markdown"}
+        return {"ok": True, "result": {"message_id": len(calls)}}
+    client = TelegramClient("secret", opener=TransportOpener(transport))
+    client.send_message(LaneKey(12, 44), "**bold**", disable_notification=True)
+    assert calls[0][0] == "sendRichMessage" and calls[0][1]["disable_notification"] == "true"
+    assert calls[1][1]["disable_notification"] == "true"
+    calls.clear()
+    client.send_message(LaneKey(12, 44), "*bold*", parse_mode="Markdown", disable_notification=True)
+    assert len(calls) == 2 and all(params["disable_notification"] == "true" for _, params in calls)
+    calls.clear()
+    client.send_message(LaneKey(12, 44), "plain", parse_mode=None)
+    assert all("disable_notification" not in params for _, params in calls)
+
+
+def test_disable_notification_covers_legacy_html_retry_and_chunked_sends():
+    calls = []
+    def reject_html(method, params):
+        calls.append((method, params))
+        if params.get("parse_mode") == "HTML":
+            return {"ok": False, "error_code": 400, "description": "bad html"}
+        return {"ok": True, "result": {"message_id": len(calls)}}
+
+    client = TelegramClient("secret", opener=TransportOpener(reject_html))
+    client._rich_disabled = True
+    client.send_message(LaneKey(12, 44), "**bold**", disable_notification=True)
+    assert [params.get("parse_mode") for _, params in calls] == ["HTML", None]
+    assert all(params["disable_notification"] == "true" for _, params in calls)
+
+    calls.clear()
+    client._rich_disabled = False
+    client.send_message(LaneKey(12, 44), "x" * (RICH_MESSAGE_MAX_CHARS + 10), disable_notification=True)
+    assert len(calls) > 1 and all(method == "sendRichMessage" for method, _ in calls)
+    assert all(params["disable_notification"] == "true" for _, params in calls)
+
+    calls.clear()
+    client.send_message(LaneKey(12, 44), "x" * (MAX_MESSAGE_LEN + 10),
+                        parse_mode=None, disable_notification=True)
+    assert len(calls) > 1 and all(params["disable_notification"] == "true" for _, params in calls)
+
+
+def test_disable_notification_false_is_absent_from_rich_and_legacy_payloads():
+    calls = []
+    client = TelegramClient("secret", opener=TransportOpener(
+        lambda method, params: calls.append((method, params)) or {"ok": True, "result": {"message_id": 1}}))
+    client.send_message(LaneKey(12, 44), "**bold**")
+    client._rich_disabled = True
+    client.send_message(LaneKey(12, 44), "**bold**")
+    assert [method for method, _ in calls] == ["sendRichMessage", "sendMessage"]
+    assert all("disable_notification" not in params for _, params in calls)
+
+
 def test_keyboard_sends_always_use_send_message_and_keep_markup_on_fallback():
     calls = []
     def transport(method, params):

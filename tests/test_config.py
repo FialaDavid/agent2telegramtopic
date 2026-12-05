@@ -28,6 +28,27 @@ def test_config_defaults():
     assert config.inbound_sender_label is False
     assert config.stall_restart_s == 900
     assert config.stt_keyterms == []
+    assert config.keepalive_minutes == 0
+    assert config.handoff_idle_hours == 0
+    assert config.handoff_ctx_tokens == 0
+    assert config.idle_notices is False
+
+
+def test_idle_handoff_config_values_and_validation():
+    cfg = build_config(minimal(keepalive_minutes=5, handoff_idle_hours=1.5,
+                               handoff_ctx_tokens=120000, idle_notices=True))
+    assert (cfg.keepalive_minutes, cfg.handoff_idle_hours, cfg.handoff_ctx_tokens, cfg.idle_notices) == (5, 1.5, 120000, True)
+    for key in ("keepalive_minutes", "handoff_idle_hours", "handoff_ctx_tokens"):
+        with pytest.raises(ValueError):
+            build_config(minimal(**{key: True}))
+    for key in ("keepalive_minutes", "handoff_ctx_tokens", "handoff_idle_hours"):
+        with pytest.raises(ValueError):
+            build_config(minimal(**{key: -1}))
+    for value in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError):
+            build_config(minimal(handoff_idle_hours=value))
+    with pytest.raises(ValueError):
+        build_config(minimal(idle_notices=1))
 
 
 FAKE_TOKEN = "1234567:fake-token-for-tests-only-aaaaaaaaaaaa"

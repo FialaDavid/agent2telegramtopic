@@ -301,7 +301,9 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
                       lane_states_root=state_db_path(config.bot_name).parent / config.bot_name / "lanes",
                       lane_store=lane_store, max_live=config.max_live_lanes,
                       compact_min_tokens=config.compact_min_tokens,
-                      idle_minutes=config.idle_compact_minutes)
+                      idle_minutes=config.idle_compact_minutes,
+                      idle_compact_enabled=not any((config.keepalive_minutes, config.handoff_idle_hours,
+                                                    config.handoff_ctx_tokens)))
     multiplexer_ref["mux"] = mux
     mux.status_writer = StatusWriter(status_file(config.bot_name), config, config_file(), lane_store, root)
     return mux

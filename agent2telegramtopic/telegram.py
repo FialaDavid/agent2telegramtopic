@@ -440,10 +440,13 @@ class TelegramClient:
     def _message_id(result):
         return result.get("message_id") if isinstance(result, dict) else None
 
-    def _send_legacy(self, key: LaneKey, text: str, reply_to_message_id: int | None = None) -> list:
+    def _send_legacy(self, key: LaneKey, text: str, reply_to_message_id: int | None = None,
+                     disable_notification: bool = False) -> list:
         ids = []
         for chunk in split_message(text, MAX_MESSAGE_LEN) or ["(empty response)"]:
             base = {**reply_params(key), "disable_web_page_preview": "true"}
+            if disable_notification:
+                base["disable_notification"] = "true"
             if reply_to_message_id is not None:
                 base["reply_to_message_id"] = reply_to_message_id
             html_text = markdown_to_html(chunk)
@@ -463,16 +466,19 @@ class TelegramClient:
         return [i for i in ids if i is not None]
 
     def send_message(self, key: LaneKey, text: str, *, parse_mode: str | None = "auto",
-                     reply_to_message_id: int | None = None) -> list:
+                     reply_to_message_id: int | None = None,
+                     disable_notification: bool = False) -> list:
         ids = []
         if parse_mode == "auto" and not self._rich_disabled:
             for chunk in split_message(text, RICH_MESSAGE_MAX_CHARS) or ["(empty response)"]:
                 if self._rich_disabled:
-                    ids += self._send_legacy(key, chunk, reply_to_message_id)
+                    ids += self._send_legacy(key, chunk, reply_to_message_id, disable_notification)
                     continue
                 params = {**reply_params(key),
                           "rich_message": json.dumps({"markdown": _hard_line_breaks(chunk)}),
                           "link_preview_options": json.dumps({"is_disabled": True})}
+                if disable_notification:
+                    params["disable_notification"] = "true"
                 if reply_to_message_id is not None:
                     params["reply_to_message_id"] = reply_to_message_id
                 try:
@@ -486,12 +492,14 @@ class TelegramClient:
                         log.info("sendRichMessage rejected a chunk (HTTP %s): %s", e.error_code, e)
                     else:
                         raise
-                    ids += self._send_legacy(key, chunk, reply_to_message_id)
+                    ids += self._send_legacy(key, chunk, reply_to_message_id, disable_notification)
             return [i for i in ids if i is not None]
         if parse_mode == "auto":
-            return self._send_legacy(key, text, reply_to_message_id)
+            return self._send_legacy(key, text, reply_to_message_id, disable_notification)
         for chunk in split_message(text, MAX_MESSAGE_LEN) or ["(empty response)"]:
             base = {**reply_params(key), "disable_web_page_preview": "true"}
+            if disable_notification:
+                base["disable_notification"] = "true"
             if reply_to_message_id is not None:
                 base["reply_to_message_id"] = reply_to_message_id
             if parse_mode:

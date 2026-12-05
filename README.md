@@ -280,6 +280,10 @@ writes the first four keys; everything else is optional. Unknown keys are reject
 | `max_live_lanes` | `4` | Sessions kept live at once |
 | `idle_compact_minutes` | `45` | Idle time before a session is compacted and parked |
 | `compact_min_tokens` | `30000` | Minimum context size that is worth compacting |
+| `keepalive_minutes` | `0` (int ≥ 0) | Idle minutes between hidden keepalive turns |
+| `handoff_idle_hours` | `0` (finite number ≥ 0) | Idle hours after which an automatic handoff runs |
+| `handoff_ctx_tokens` | `0` (int ≥ 0) | Context size at which an idle pause ≥ `idle_compact_minutes` triggers a handoff |
+| `idle_notices` | `false` (bool) | Also send a silent line for every keepalive |
 | `claude_cmd` | `claude --dangerously-skip-permissions` | Command used to start Claude Code |
 | `codex_cmd` | `codex -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox` | Command used to start Codex |
 | `workdir` | `""` | The lane root itself: topic directories are `<workdir>/<chat>/<topic>`, the bot name is not appended (empty = `~/.agent2telegramtopic/topics/<bot>`) |

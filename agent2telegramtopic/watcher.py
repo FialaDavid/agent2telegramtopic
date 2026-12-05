@@ -12,13 +12,14 @@ from agent2telegramtopic.state import LaneStore
 class IdleWatcher:
     def __init__(self, store: LaneStore, lane_provider: Callable[[LaneKey], object],
                  ctx_reader: Callable[[object], int | None], *, idle_minutes: int = 45,
-                 min_tokens: int = 30000, clock: Callable[[], float] = time.time,
+                 min_tokens: int = 30000, enabled: bool = True, clock: Callable[[], float] = time.time,
                  log: logging.Logger | None = None):
         self.store = store
         self.lane_provider = lane_provider
         self.ctx_reader = ctx_reader
         self.idle_minutes = idle_minutes
         self.min_tokens = min_tokens
+        self.enabled = enabled
         self.clock = clock
         self.log = log or logging.getLogger("agent2telegramtopic.watcher")
 
@@ -44,6 +45,10 @@ class IdleWatcher:
             if ctx != lane.ctx_tokens:
                 self.store.set_ctx_tokens(key, ctx)
                 lane.ctx_tokens = ctx
+            # Keep the context snapshot fresh even when only legacy idle
+            # compaction is disabled by the keepalive/handoff settings.
+            if not self.enabled:
+                continue
             if not needs_compact(lane, self.clock(), self.idle_minutes * 60, self.min_tokens):
                 continue
 

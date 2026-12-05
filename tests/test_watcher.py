@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+import pytest
 
 from agent2telegramtopic.routing import LaneKey
 from agent2telegramtopic.state import Lane, LaneStore
@@ -73,6 +74,38 @@ def test_failed_compact_start_does_not_mark_idle_period_complete():
 
     assert watcher.tick() == []
     assert store.get(key).last_compact is None
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({}, True),
+    ({"keepalive_minutes": 1}, False),
+    ({"handoff_idle_hours": 0.5}, False),
+    ({"handoff_ctx_tokens": 1}, False),
+])
+def test_app_wiring_controls_scheduled_idle_compaction(tmp_path, monkeypatch, options, expected):
+    from agent2telegramtopic import app
+    from agent2telegramtopic.config import Config
+
+    class Client:
+        pass
+
+    monkeypatch.setattr(app, "TelegramClient", lambda _token: Client())
+    monkeypatch.setattr(app, "state_db_path", lambda _name: tmp_path / "bot.db")
+    config = Config(bot_name="bot", agent_kind="codex", allowed_users=frozenset({9}), **options)
+    mux = app.build_app(config, "fake", str(tmp_path / "lanes"))
+    key = LaneKey(123, 7)
+    bridge = FakeBridge()
+    now = [1000 + 46 * 60]
+    watcher = IdleWatcher(mux.lane_store, lambda _key: bridge,
+                          lambda item: item._internal_context_tokens(),
+                          idle_minutes=mux.idle_minutes, min_tokens=mux.compact_min_tokens,
+                          enabled=mux.idle_compact_enabled, clock=lambda: now[0])
+    mux.lane_store.upsert(make_lane())
+    assert watcher.tick() == ([key] if expected else [])
+    assert bridge.compacts == int(expected)
+    if not expected:
+        # Disabled scheduled compaction must not suppress the context refresh.
+        assert mux.lane_store.get(key).ctx_tokens == bridge.ctx
 
 
 def test_final_eligibility_check_observes_a_just_finished_user_turn():
