@@ -1,13 +1,19 @@
+import json
+from types import SimpleNamespace
+
 from agent2telegramtopic.durable import DurableInbox
-from agent2telegramtopic.lane import LaneBridge
+from agent2telegramtopic.lane import KEEPALIVE_PROMPT, LaneBridge
 from agent2telegramtopic.multiplexer import Multiplexer
 from agent2telegramtopic.routing import LaneKey
 from agent2telegramtopic.state import Lane, LaneStore
 
 
 class Client:
+    def __init__(self):
+        self.messages = []
+
     def send_message(self, *args, **kwargs):
-        pass
+        self.messages.append((args, kwargs))
 
     def send_chat_action(self, *args):
         pass
@@ -116,3 +122,31 @@ def test_restart_recovery_leaves_null_phase_row_unchanged(tmp_path):
     assert row.handoff_attempt == 24
     assert session.injected == ["queued at restart"]
     mux.stop()
+
+
+def test_resume_position_does_not_deliver_private_turn_output(tmp_path):
+    for index, (text, expected) in enumerate((
+        (KEEPALIVE_PROMPT, []),
+        ("[TG][AUTO] Context handoff. Write HANDOFF.md", []),
+        ("[TG] ordinary user request", ["ordinary answer"]),
+    )):
+        client = Client()
+        lane = LaneBridge(client, LaneKey(1, 2 + index), tmp_path / f"sent-{index}",
+                          tmp_path / f"queue-{index}", agent="codex")
+        transcript = tmp_path / f"transcript-{index}.jsonl"
+        transcript.write_text(json.dumps({"type": "event_msg", "payload": {
+            "type": "user_message", "message": text}}) + "\n")
+        lane._transcript = transcript
+        lane._tpos = transcript.stat().st_size
+        lane._resume_position()
+
+        # Replay the assistant response after restart and complete the recovered turn.
+        lane._owner_chat = lane.key.chat_id
+        lane._turn_active.set()
+        lane._turn_text_sent = False
+        lane._turn_end_backstop_enabled = False
+        lane._send_final = lambda answer, **_kwargs: client.messages.append(((lane.key, answer), {}))
+        lane._handle_event(SimpleNamespace(kind="text", text="ordinary answer", key="answer",
+                                           final=True))
+        lane._finish_turn()
+        assert [message[0][1] for message in client.messages] == expected

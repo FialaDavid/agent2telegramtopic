@@ -77,6 +77,7 @@ def test_manual_handoff_archives_resets_and_prefixes_next_message(tmp_path, monk
     assert record["summary_error"] is None
     assert record["session_id"] == "old-session"
     assert store.get(lane.key).handoff_pending is True
+    assert not lane._private_boundary.exists()
     assert tg.messages[-1][1] == "🔄 Context handed off (92k → fresh). Next: Inspect the new parser."
     assert tg.options[-1] == {"disable_notification": True}
     assert lane._handle({"message": {"text": "continue", "message_id": 2}})
@@ -84,6 +85,47 @@ def test_manual_handoff_archives_resets_and_prefixes_next_message(tmp_path, monk
     assert lane._session.injected[-1].endswith("\ncontinue")
     assert lane._handle({"message": {"text": "again", "message_id": 3}})
     assert "This topic continues" not in lane._session.injected[-1]
+    lane._stop.set()
+
+
+def test_handoff_succeeds_when_private_boundary_is_missing(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    original_reset = lane._send_reset
+
+    def reset_without_boundary():
+        assert lane._private_boundary.exists()
+        lane._private_boundary.unlink(missing_ok=True)
+        original_reset()
+
+    monkeypatch.setattr(lane, "_send_reset", reset_without_boundary)
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands[-1] == "/new"
+    assert store.get(lane.key).last_handoff > 0
+    lane._stop.set()
+
+
+def test_handoff_finishes_when_private_boundary_cannot_be_removed(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    original_unlink = type(lane._private_boundary).unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == lane._private_boundary:
+            raise PermissionError("boundary is locked")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(lane._private_boundary), "unlink", unlink)
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    assert store.get(lane.key).last_handoff > 0
+    assert tg.messages[-1][1].startswith("🔄 Context handed off")
+    assert lane._private_boundary.exists()
     lane._stop.set()
 
 

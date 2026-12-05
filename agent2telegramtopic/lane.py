@@ -1009,7 +1009,6 @@ class LaneBridge:
     # has no pin probe. Retain _transcript: clearing it would make _maybe_reresolve re-adopt and
     # _seek_to_turn the old transcript before the Stop-hook marker moves.
     def _cmd_new(self, chat_id: int, archive_prefix: str | None = None) -> bool:
-        self._clear_handoff_pending()
         message = self._new_conversation_message()
         try:
             self._send_reset()
@@ -1024,6 +1023,7 @@ class LaneBridge:
             else:
                 self.tg.send_message(chat_id, "⚠️ Couldn't start a fresh conversation (the session may be busy or gone). Try again.")
             return True
+        self._clear_handoff_pending()
         self.tg.send_message(chat_id, f"{archive_prefix}\n{message}" if archive_prefix else message)
         return True
 
@@ -1136,6 +1136,12 @@ class LaneBridge:
                 self._handoff_compact_fallback(compact_fallback_min)
                 return
             reset_sent = True
+            try:
+                self._private_boundary.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                log.warning("could not remove private turn boundary after handoff", exc_info=True)
             try:
                 if self._lane_store is not None:
                     self._lane_store.finish_handoff(self.key, time.time())
@@ -2333,7 +2339,8 @@ class LaneBridge:
                 if tokens is not None:
                     self._lane_store.set_ctx_tokens(self.key, tokens)
         if not internal:
-            warning_context = self._early_warning_context_tokens()
+            warning_context = (self._early_warning_context_tokens()
+                               if self.handoff_ctx_tokens != 0 else None)
             action = policy.early_warning(warning_context, self.handoff_ctx_tokens,
                                           self._early_warning_armed)
             if action == "warn":
@@ -2358,10 +2365,11 @@ class LaneBridge:
         self._passthrough_command = ""
         if internal:
             if (self._internal_kind == "keepalive" and self._lane_store is not None
-                    and self.internal_outcome()[0] == "success"):
+                    and self.internal_outcome()[0] != "timeout"):
                 completed_at = time.time()
                 self._lane_store.set_last_keepalive(self.key, completed_at)
-                if getattr(self, "idle_notices", False):
+                if (self.internal_outcome()[0] == "success"
+                        and getattr(self, "idle_notices", False)):
                     context = self._internal_context_tokens()
                     label = f"{context // 1000}k" if context is not None else "unknown"
                     try:
@@ -2804,7 +2812,10 @@ class LaneBridge:
                 continue
             utext = self._reader.user_text(rec)
             if utext and utext.strip():
-                from_tg = utext.lstrip().startswith(self._origins)
+                stripped = utext.lstrip()
+                from_tg = (stripped.startswith(self._origins)
+                           and not stripped.startswith(KEEPALIVE_PROMPT)
+                           and not stripped.startswith("[TG][AUTO] Context handoff."))
                 last_user_end = min(line_end, size)
         if last_user_end is not None:
             self._tpos = last_user_end

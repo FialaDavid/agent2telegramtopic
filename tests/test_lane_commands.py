@@ -286,6 +286,22 @@ def test_new_failure_is_reported_once_consumed_and_record_completed(tmp_path, er
     lane._stop.set()
 
 
+@pytest.mark.parametrize("fails,expected_pending", [(True, True), (False, False)])
+def test_new_clears_handoff_pending_only_after_reset_submission(tmp_path, fails, expected_pending):
+    lane, _tg = make_lane(tmp_path)
+    lane._lane_store = SimpleNamespace(
+        get=lambda _key: object(),
+        topic_titles=lambda: {},
+        set_handoff_pending=lambda _key, value: setattr(lane, "pending_value", value),
+    )
+    lane.pending_value = True
+    if fails:
+        lane._session = FakeSession(RuntimeError("session busy"))
+    lane._cmd_new(1)
+    assert lane.pending_value is expected_pending
+    lane._stop.set()
+
+
 def test_new_message_includes_title_model_effort_and_usage(monkeypatch, tmp_path):
     lane, tg = make_lane(tmp_path)
     lane._lane_store = SimpleNamespace(topic_titles=lambda: {lane.key: 'Boiler *urgent*'})

@@ -6,6 +6,7 @@ import pytest
 
 import agent2telegramtopic.lane as lane_module
 from agent2telegramtopic.lane import HANDOFF_PROMPT_TEMPLATE, KEEPALIVE_PROMPT, LaneBridge
+from agent2telegramtopic.policy import keepalive_due
 from agent2telegramtopic.routing import LaneKey
 
 
@@ -162,7 +163,7 @@ def test_keepalive_notice_is_silent_and_uses_context_label(tmp_path, context, ex
     assert tg.options == [{"disable_notification": True}]
 
 
-def test_failed_keepalive_does_not_advance_schedule_or_send_notice(tmp_path, monkeypatch):
+def test_timed_out_keepalive_does_not_advance_schedule_or_send_notice(tmp_path, monkeypatch):
     monkeypatch.setattr(lane_module, "INTERNAL_COMMAND_TIMEOUT", 0.02)
     lane, tg, session, store, _transcript = bridge(tmp_path, "codex")
     lane.idle_notices = True
@@ -171,6 +172,20 @@ def test_failed_keepalive_does_not_advance_schedule_or_send_notice(tmp_path, mon
     assert lane.internal_outcome()[0] == "timeout"
     assert store.keepalives == []
     assert tg.messages == []
+
+
+def test_error_keepalive_advances_schedule(tmp_path):
+    lane, tg, _session, store, _transcript = bridge(tmp_path, "codex")
+    lane.idle_notices = True
+    lane._internal_turn = True
+    lane._internal_kind = "keepalive"
+    lane.internal_outcome = lambda: ("error", "")
+    lane._finish_turn_locked()
+    assert len(store.keepalives) == 1
+    assert tg.messages == []
+    last_keepalive = store.keepalives[0][1]
+    assert not keepalive_due(last_keepalive + 30, store.activity, last_keepalive,
+                             None, 10, None)
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])

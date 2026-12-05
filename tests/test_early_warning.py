@@ -104,3 +104,11 @@ def test_codex_cumulative_only_and_zero_threshold_do_not_warn(tmp_path):
     zero_lane, zero_tg, _ = bridge(zero_dir, ctx=120_000, handoff=0)
     finish(zero_lane)
     assert zero_tg.messages == []
+
+
+def test_zero_threshold_skips_context_read(tmp_path, monkeypatch):
+    lane, _tg, _path = bridge(tmp_path, handoff=0)
+    reads = []
+    monkeypatch.setattr(lane, "_early_warning_context_tokens", lambda: reads.append(True))
+    finish(lane)
+    assert reads == []
