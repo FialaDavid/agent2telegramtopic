@@ -58,3 +58,14 @@ def auto_handoff_due(now: float, last_activity: float, ctx: int | None,
     return ((handoff_idle_hours > 0 and idle >= handoff_idle_hours * 3600)
             or (handoff_ctx_tokens > 0 and ctx >= handoff_ctx_tokens
                 and idle >= idle_compact_minutes * 60))
+
+
+def early_warning(ctx: int | None, handoff_ctx_tokens: int,
+                  armed: bool) -> Literal["warn", "rearm"] | None:
+    if handoff_ctx_tokens <= 0 or ctx is None:
+        return None
+    if ctx * 5 >= handoff_ctx_tokens * 4 and armed:
+        return "warn"
+    if ctx * 5 < handoff_ctx_tokens * 4 and not armed:
+        return "rearm"
+    return None

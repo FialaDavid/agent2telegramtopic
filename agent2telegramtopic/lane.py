@@ -33,7 +33,7 @@ from .redaction import message_metadata, update_metadata
 from .routing import LaneKey
 from .telegram import split_message, TelegramError
 from .routing import GENERAL_THREAD_ID
-from . import dialog, readers, transcript, tts, usage
+from . import dialog, readers, transcript, tts, usage, policy
 from . import archive
 from .session import BLOCKED_BY_OVERLAY, SessionError
 
@@ -366,6 +366,9 @@ class LaneBridge:
         self.tmux_session = tmux_session or ""
         self.cfg = self
         self.inbound_sender_label = False   # config default (a2t config.py)
+        self.handoff_ctx_tokens = 0
+        self.idle_compact_minutes = 45
+        self._early_warning_armed = True
         if config is not None:
             for name in ("bot_name", "elevenlabs_api_key", "elevenlabs_language",
                          "tts_speed", "tts_voice_id", "tts_model_id", "tts_url", "tts_params",
@@ -373,6 +376,8 @@ class LaneBridge:
                          "claude_cmd", "stall_restart_s"):
                 setattr(self, name, getattr(config, name))
             self.idle_notices = config.idle_notices
+            self.handoff_ctx_tokens = config.handoff_ctx_tokens
+            self.idle_compact_minutes = config.idle_compact_minutes
         else:
             self.idle_notices = False
         if getattr(self, "bot_name", None):
@@ -1014,6 +1019,7 @@ class LaneBridge:
         return True
 
     def _send_reset(self) -> None:
+        self._early_warning_armed = True
         reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
         self._session.send_command(reset)
 
@@ -1449,6 +1455,13 @@ class LaneBridge:
         if self.agent == "codex":
             return transcript.codex_ctx_tokens(self._transcript)
         return transcript.claude_ctx_tokens(self._transcript)
+
+    def _early_warning_context_tokens(self):
+        if self._transcript is None or not self._transcript.exists():
+            return None
+        if self.agent == "codex":
+            return transcript.codex_ctx_tokens(self._transcript, last_only=True)
+        return self._internal_context_tokens()
 
     def _record_internal_compaction(self) -> None:
         after = self._internal_context_tokens()
@@ -2309,6 +2322,23 @@ class LaneBridge:
                 tokens = self._internal_context_tokens()
                 if tokens is not None:
                     self._lane_store.set_ctx_tokens(self.key, tokens)
+        if not internal:
+            warning_context = self._early_warning_context_tokens()
+            action = policy.early_warning(warning_context, self.handoff_ctx_tokens,
+                                          self._early_warning_armed)
+            if action == "warn":
+                self._early_warning_armed = False
+                try:
+                    self.tg.send_message(
+                        self.key.chat_id,
+                        f"📈 Context {warning_context // 1000}k / "
+                        f"{self.handoff_ctx_tokens // 1000}k: after a "
+                        f"{self.idle_compact_minutes}-min pause a handoff will run. "
+                        "/handoff to do it now.", disable_notification=True)
+                except Exception:
+                    log.warning("could not send early warning notice", exc_info=True)
+            elif action == "rearm":
+                self._early_warning_armed = True
         if passthrough_command and not self._turn_text_sent:
             try:
                 self.tg.send_message(self.key.chat_id,

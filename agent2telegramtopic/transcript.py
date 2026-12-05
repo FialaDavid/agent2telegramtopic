@@ -69,7 +69,7 @@ def claude_model(path: str | Path) -> str | None:
     return result
 
 
-def codex_ctx_tokens(path: str | Path) -> int | None:
+def codex_ctx_tokens(path: str | Path, *, last_only: bool = False) -> int | None:
     """Return input token usage from the latest Codex token_count event."""
     result = None
     for entry in _json_lines(path):
@@ -83,7 +83,7 @@ def codex_ctx_tokens(path: str | Path) -> int | None:
             continue
         usage = info.get("last_token_usage")
         input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
-        if not isinstance(input_tokens, int):
+        if not isinstance(input_tokens, int) and not last_only:
             usage = info.get("total_token_usage")
             input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
         if isinstance(input_tokens, int):

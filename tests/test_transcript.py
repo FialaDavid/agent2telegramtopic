@@ -86,6 +86,7 @@ def test_codex_ctx_uses_last_token_count_and_total_usage_fallback(tmp_path):
         }}},
     ])
     assert codex_ctx_tokens(fallback) == 22
+    assert codex_ctx_tokens(fallback, last_only=True) is None
     present_but_empty = write_jsonl(tmp_path / "present-but-empty.jsonl", [
         {"type": "event_msg", "payload": {"type": "token_count", "info": {
             "last_token_usage": {"cached_input_tokens": 5},
@@ -93,6 +94,8 @@ def test_codex_ctx_uses_last_token_count_and_total_usage_fallback(tmp_path):
         }}},
     ])
     assert codex_ctx_tokens(present_but_empty) == 55
+    assert codex_ctx_tokens(present_but_empty, last_only=True) is None
+    assert codex_ctx_tokens(path, last_only=True) == 33
 
 
 def test_codex_model_reads_turn_context_model(tmp_path):

@@ -1,4 +1,4 @@
-from agent2telegramtopic.policy import (auto_handoff_due, choose_eviction, keepalive_due,
+from agent2telegramtopic.policy import (auto_handoff_due, choose_eviction, early_warning, keepalive_due,
                                         needs_compact, should_compact_before_park)
 from agent2telegramtopic.config import Config
 from agent2telegramtopic.state import Lane
@@ -85,3 +85,12 @@ def test_auto_handoff_due_idle_context_and_eligibility():
     assert not auto_handoff_due(8200, **{**base, "handoff_phase": "writing"})
     assert not auto_handoff_due(999999, **{**base, "handoff_idle_hours": 0,
                                            "handoff_ctx_tokens": 0})
+
+
+def test_early_warning_threshold_and_rearming():
+    assert early_warning(80, 100, True) == "warn"
+    assert early_warning(79, 100, True) is None
+    assert early_warning(80, 100, False) is None
+    assert early_warning(79, 100, False) == "rearm"
+    assert early_warning(80, 0, True) is None
+    assert early_warning(None, 100, True) is None
