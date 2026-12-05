@@ -85,6 +85,9 @@ CLOSE_SUMMARY_PROMPT = (
     "This topic is being closed and archived. Reply with a short plain-text summary, max 12 "
     "lines, in the language of the conversation: what it was about, the outcome, and any open "
     "points. Do not use tools.")
+KEEPALIVE_PROMPT = "[TG][AUTO] Keepalive: keeps this conversation's cache warm. Do nothing, use no tools, reply only: OK"
+HANDOFF_PROMPT_TEMPLATE = (
+    "[TG][AUTO] Context handoff. Write {cwd}/HANDOFF.md (overwrite) in the language of this conversation with exactly these level-2 headings, in this order: ## Goal, ## Current state, ## Files involved, ## What changed, ## What failed and why, ## Next step. Under \"What failed and why\" list dead ends that were ruled out. If {cwd}/PLAN.md exists, mention it under Current state. Do not do any other work. When the file is written, reply with one line: the next step.")
 SUSPICIOUS_TURN_SECONDS = 3.0
 # Ported from agent2telegram attach.py (MIT).
 INJECT_ATTEMPTS = 3
@@ -1192,6 +1195,22 @@ class LaneBridge:
         """Submit the closing-summary prompt as a private turn; the answer lands in _summary_text."""
         return self._begin_internal_turn("summary", CLOSE_SUMMARY_PROMPT)
 
+    def keepalive_internal(self) -> threading.Event | None:
+        return self._begin_internal_turn("keepalive", KEEPALIVE_PROMPT)
+
+    def handoff_internal(self) -> threading.Event | None:
+        if self.lane_cwd is None:
+            return None
+        cwd = str(self.lane_cwd.resolve())
+        return self._begin_internal_turn("handoff", HANDOFF_PROMPT_TEMPLATE.format(cwd=cwd))
+
+    def internal_outcome(self) -> tuple[str, str]:
+        if self._internal_timed_out:
+            return "timeout", self._summary_text
+        if self._summary_error or not self._summary_text:
+            return "error", self._summary_text
+        return "success", self._summary_text
+
     def _begin_internal_turn(self, kind: str, command: str) -> threading.Event | None:
         with self._internal_lock:
             if self._turn_active.is_set():
@@ -1207,6 +1226,7 @@ class LaneBridge:
             self._internal_compaction_succeeded = False
             self._internal_compaction_noop = False
             self._internal_kind = kind
+            self._internal_timed_out = False
             self._summary_text = ""
             self._summary_error = None
             self._summary_final_seen = False
@@ -1874,7 +1894,9 @@ class LaneBridge:
     # and step-6 transcript identity.
     def _handle_event(self, ev) -> None:
         if ev.kind == "user":
-            if self._is_tg_origin(ev.text):
+            if self._internal_turn:
+                self._turn_from_tg = False
+            elif self._is_tg_origin(ev.text):
                 self._turn_from_tg = True
             elif not self._turn_active.is_set():
                 self._turn_from_tg = False
@@ -1889,7 +1911,7 @@ class LaneBridge:
             return
         # Delta (10.2): lifecycle output, including errors, is private to the lane.
         if self._internal_turn:
-            if self._internal_kind == "summary":
+            if self._internal_kind in ("summary", "keepalive", "handoff"):
                 if ev.kind == "error":
                     self._summary_error = ev.text or "summary turn failed"
                     self._summary_text = ""
@@ -2102,7 +2124,8 @@ class LaneBridge:
         self._turn_active.clear()
         if self._lane_store is not None:
             self._lane_store.set_busy(self.key, False)
-            self._lane_store.touch(self.key, time.time())
+            if not (internal and self._internal_kind in ("keepalive", "handoff")):
+                self._lane_store.touch(self.key, time.time())
             if not internal:
                 tokens = self._internal_context_tokens()
                 if tokens is not None:
@@ -2123,7 +2146,7 @@ class LaneBridge:
             # task_complete that follows its compacted record, before queued prompts resume.
             if self._transcript and self._transcript.exists():
                 self._tpos = self._transcript.stat().st_size
-            if self._internal_kind == "summary":
+            if self._internal_kind in ("summary", "keepalive", "handoff"):
                 try:
                     self._private_boundary.write_text(str(self._tpos), encoding="utf-8")
                 except OSError:
@@ -2581,7 +2604,8 @@ class LaneBridge:
                     self._end_turn()
                 else:
                     self._finish_turn()
-            elif (self._internal_turn and self.agent == "claude-code" and self._internal_kind == "summary"
+            elif (self._internal_turn and self.agent == "claude-code"
+                    and self._internal_kind in ("summary", "keepalive", "handoff")
                     and self._turn_end is not None and self._turn_end.exists()):
                 now = time.monotonic()
                 if self._summary_stop_deadline is None:
