@@ -250,6 +250,12 @@ class LaneStore:
                        (ts, key.chat_id, key.thread_id))
         self._changed()
 
+    def set_handoff_pending(self, key: LaneKey, pending: bool) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE lanes SET handoff_pending = ? WHERE chat_id = ? AND thread_id = ?",
+                       (int(pending), key.chat_id, key.thread_id))
+        self._changed()
+
     def mark_compacted(self, key: LaneKey, ts: float, ctx_tokens: int) -> None:
         with self._lock, self._connect() as db:
             db.execute("UPDATE lanes SET last_compact = ?, ctx_tokens = ? "

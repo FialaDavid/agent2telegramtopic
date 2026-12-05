@@ -788,11 +788,16 @@ class LaneBridge:
             text += NEW_TOPIC_HINT.format(command=cli_command(sys.executable))
         try:
             self._begin_turn()
+            handoff_prefix = self._handoff_prefix()
+            if handoff_prefix:
+                text = f"{handoff_prefix}\n{text}"
             if upd.get("_a2tt_control_send") is True:
                 text = f"[TG][AUTO] {text}"
                 delivered = self._inject(text, origin_prefix=False)
             else:
                 delivered = self._inject(text)
+            if delivered and handoff_prefix:
+                self._clear_handoff_pending()
             if delivered:
                 self._remember_stall_message(upd)
             if delivered and name_topic_pending:
@@ -851,6 +856,7 @@ class LaneBridge:
         if cmd == "new":
             return self._cmd_new(chat_id)
         if cmd == "renew":
+            self._clear_handoff_pending()
             try:
                 if self._on_renew is None:
                     raise RuntimeError("lane renew callback is not configured")
@@ -892,6 +898,7 @@ class LaneBridge:
                 with self._internal_lock:
                     self._closing = True
                 self._on_close(self.key)
+                self._clear_handoff_pending()
             except Exception as exc:
                 self._closing = False
                 log.error("/close failed: error=%s", type(exc).__name__)
@@ -971,10 +978,10 @@ class LaneBridge:
     # has no pin probe. Retain _transcript: clearing it would make _maybe_reresolve re-adopt and
     # _seek_to_turn the old transcript before the Stop-hook marker moves.
     def _cmd_new(self, chat_id: int, archive_prefix: str | None = None) -> bool:
-        reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
+        self._clear_handoff_pending()
         message = self._new_conversation_message()
         try:
-            self._session.send_command(reset)
+            self._send_reset()
         except Exception as exc:
             log.error("/new failed: %s", exc)
             if BLOCKED_BY_OVERLAY in str(exc):
@@ -988,6 +995,28 @@ class LaneBridge:
             return True
         self.tg.send_message(chat_id, f"{archive_prefix}\n{message}" if archive_prefix else message)
         return True
+
+    def _send_reset(self) -> None:
+        reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
+        self._session.send_command(reset)
+
+    def _clear_handoff_pending(self) -> None:
+        store = self._lane_store
+        if store is not None and store.get(self.key) is not None:
+            store.set_handoff_pending(self.key, False)
+
+    def _handoff_prefix(self) -> str | None:
+        store = self._lane_store
+        if store is None:
+            return None
+        lane = store.get(self.key)
+        if lane is None or not lane.handoff_pending:
+            return None
+        if self.lane_cwd is None:
+            return None
+        cwd = str(self.lane_cwd.resolve())
+        return (f"[TG][AUTO] This topic continues after a context reset: first read {cwd}/HANDOFF.md "
+                f"(and {cwd}/PLAN.md if it exists), then answer the message below.")
 
     def _new_conversation_message(self):
         parts = ["🧹 New conversation"]
