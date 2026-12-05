@@ -228,6 +228,18 @@ class LaneStore:
                            ("live" if key in live_keys else "parked", chat_id, thread_id))
         self._changed()
 
+    def recover_handoffs(self, ts: float) -> list[LaneKey]:
+        """Resolve interrupted handoffs before lanes are activated or replayed."""
+        with self._lock, self._connect() as db:
+            reset_rows = db.execute("SELECT chat_id, thread_id FROM lanes "
+                                     "WHERE status != 'archived' AND handoff_phase = 'reset_sent'").fetchall()
+            db.execute("UPDATE lanes SET handoff_phase = NULL "
+                       "WHERE status != 'archived' AND handoff_phase = 'writing'")
+            db.execute("UPDATE lanes SET handoff_pending = 1, last_handoff = ?, handoff_phase = NULL "
+                       "WHERE status != 'archived' AND handoff_phase = 'reset_sent'", (ts,))
+        self._changed()
+        return [LaneKey(chat_id, thread_id) for chat_id, thread_id in reset_rows]
+
     def set_status(self, key: LaneKey, status: LaneStatus) -> None:
         with self._lock, self._connect() as db:
             db.execute("UPDATE lanes SET status = ? WHERE chat_id = ? AND thread_id = ?",

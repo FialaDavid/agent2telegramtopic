@@ -494,6 +494,17 @@ class Multiplexer:
     def _replay_startup_lanes(self):
         live_keys = set()
         if self.lane_store is not None:
+            recovered_reset_keys = self.lane_store.recover_handoffs(time.time())
+            for key in recovered_reset_keys:
+                # Same file LaneBridge uses: <sent_path parent>/private_turn_boundary.
+                boundary = (self.lane_states_root / str(key.chat_id) / str(key.thread_id)
+                            / "private_turn_boundary")
+                try:
+                    boundary.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    self.log.exception("could not clear private-turn boundary for recovered handoff %s", key)
             for row in self.lane_store.list_all():
                 key = routing.LaneKey(row.chat_id, row.thread_id)
                 try:
