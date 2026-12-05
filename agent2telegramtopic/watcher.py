@@ -84,7 +84,7 @@ class IdleWatcher:
                                     self.min_tokens, self.handoff_idle_hours,
                                     self.handoff_ctx_tokens, self.idle_minutes)):
                                 self.store.set_handoff_attempt(key, current.last_activity)
-                                bridge._start_handoff()
+                                bridge._start_handoff(compact_fallback_min=self.min_tokens)
                             elif (not blocked and keepalive_due(self.clock(), current.last_activity,
                                     current.last_keepalive, current.last_handoff,
                                     self.keepalive_minutes, current.handoff_phase)):

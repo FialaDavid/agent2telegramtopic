@@ -363,6 +363,7 @@ def test_automatic_handoff_persists_attempt_and_runs_once_across_restart(tmp_pat
         def __init__(self):
             super().__init__(ctx=90000)
             self.started = 0
+            self.compacts = 0
             self.keepalives = 0
             self._turn_active = threading.Event()
             self._closing = False
@@ -373,13 +374,18 @@ def test_automatic_handoff_persists_attempt_and_runs_once_across_restart(tmp_pat
         def _ensure_inbox(self):
             return None
 
-        def _start_handoff(self):
+        def _start_handoff(self, *, compact_fallback_min=None):
             row = store.get(key)
             assert row.handoff_attempt == row.last_activity
+            assert compact_fallback_min == 30000
             self.started += 1
 
         def keepalive_internal(self):
             self.keepalives += 1
+
+        def compact_internal(self):
+            self.compacts += 1
+            return self.done
 
     key = LaneKey(123, 90)
     db = tmp_path / "lanes.db"
@@ -396,9 +402,11 @@ def test_automatic_handoff_persists_attempt_and_runs_once_across_restart(tmp_pat
                           owned_live=lambda _key, _bridge: True)
     assert watcher.tick() == []
     assert bridge.started == 1
+    assert bridge.compacts == 0
     assert getattr(bridge, "keepalives", 0) == 0
     assert watcher.tick() == []
     assert bridge.started == 1
+    assert bridge.compacts == 0
 
     store._db.close()
     restarted_store = LaneStore(db)
@@ -411,6 +419,7 @@ def test_automatic_handoff_persists_attempt_and_runs_once_across_restart(tmp_pat
                             clock=lambda: now[0], owned_live=lambda _key, _bridge: True)
     restarted.tick()
     assert bridge.started == 1
+    assert bridge.compacts == 0
 
     restarted_store.touch(key, now[0])
     now[0] += 7200 if mode == "hours" else 45 * 60
@@ -428,7 +437,9 @@ def test_automatic_handoff_skips_unknown_or_low_context(tmp_path, ctx):
             self._dialog = None
             self.starts = 0
         def _ensure_inbox(self): return None
-        def _start_handoff(self): self.starts += 1
+        def _start_handoff(self, *, compact_fallback_min=None):
+            assert compact_fallback_min == 30000
+            self.starts += 1
 
     key = LaneKey(123, 91)
     store = LaneStore(tmp_path / "unknown.db")

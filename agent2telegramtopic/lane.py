@@ -1017,7 +1017,7 @@ class LaneBridge:
         reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
         self._session.send_command(reset)
 
-    def _start_handoff(self) -> bool:
+    def _start_handoff(self, *, compact_fallback_min: int | None = None) -> bool:
         with self._internal_lock:
             lane_row = self._lane_store.get(self.key) if self._lane_store is not None else None
             if (self._closing or self._handoff_active or self._turn_active.is_set()
@@ -1028,7 +1028,7 @@ class LaneBridge:
                 self._lane_store.set_handoff_phase(self.key, "writing")
             self._handoff_active = True
             self._handoff_released.clear()
-        threading.Thread(target=self._handoff_routine, daemon=True).start()
+        threading.Thread(target=self._handoff_routine, args=(compact_fallback_min,), daemon=True).start()
         return True
 
     def _handoff_notice(self, text: str) -> None:
@@ -1043,7 +1043,18 @@ class LaneBridge:
             self._handoff_released.set()
         self._replay_pending_inbound()
 
-    def _handoff_routine(self) -> None:
+    def _handoff_compact_fallback(self, minimum: int | None) -> None:
+        if minimum is None or self._lane_store is None:
+            return
+        try:
+            lane_row = self._lane_store.get(self.key)
+            if lane_row is None or lane_row.ctx_tokens is None or lane_row.ctx_tokens < minimum:
+                return
+            self.compact_internal()
+        except Exception:
+            log.warning("automatic handoff compact fallback failed", exc_info=True)
+
+    def _handoff_routine(self, compact_fallback_min: int | None = None) -> None:
         started = time.time()
         reset_sent = False
         context = None
@@ -1106,6 +1117,7 @@ class LaneBridge:
                 finally:
                     self._handoff_release()
                 self._handoff_notice("⚠️ Handoff written but the reset failed; conversation kept. See HANDOFF.md.")
+                self._handoff_compact_fallback(compact_fallback_min)
                 return
             reset_sent = True
             try:
@@ -1133,6 +1145,7 @@ class LaneBridge:
                     self._handoff_release()
                 reason = str(exc)
                 self._handoff_notice(f"⚠️ Handoff failed ({reason}); conversation kept.")
+                self._handoff_compact_fallback(compact_fallback_min)
 
     def _clear_handoff_pending(self) -> None:
         store = self._lane_store

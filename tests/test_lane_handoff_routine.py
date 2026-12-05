@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -149,6 +150,91 @@ def test_reset_failure_keeps_conversation_without_pending_flag(tmp_path, monkeyp
     assert store.get(lane.key).handoff_phase is None
     assert store.get(lane.key).last_activity == 123.0
     assert tg.options == [{"disable_notification": True}]
+    lane._stop.set()
+
+
+def _wait_for_compact(session):
+    deadline = time.monotonic() + 2
+    while "/compact" not in session.commands and time.monotonic() < deadline:
+        time.sleep(.01)
+
+
+def test_automatic_writer_failure_compacts_after_notice(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane, "internal_outcome", lambda: ("error", ""))
+    assert lane._start_handoff(compact_fallback_min=30000)
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    _wait_for_compact(session)
+    wait_notice(tg)
+    assert tg.messages == [(lane.key, "⚠️ Handoff failed (writer turn did not complete successfully); conversation kept.")]
+    assert session.commands[0] == lane_module.HANDOFF_PROMPT_TEMPLATE.format(cwd=str(tmp_path.resolve()))
+    assert session.commands.count("/new") == 0
+    assert session.commands.count("/compact") == 1
+    assert store.get(lane.key).ctx_tokens == 92000
+    lane._stop.set()
+
+
+def test_automatic_reset_failure_compacts_after_notice(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    original_send = session.send_command
+    def send(command):
+        if command == "/new":
+            raise RuntimeError("reset rejected")
+        original_send(command)
+    session.send_command = send
+    assert lane._start_handoff(compact_fallback_min=30000)
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    _wait_for_compact(session)
+    wait_notice(tg)
+    assert tg.messages == [(lane.key, "⚠️ Handoff written but the reset failed; conversation kept. See HANDOFF.md.")]
+    assert session.commands.count("/compact") == 1
+    assert "/new" not in session.commands
+    lane._stop.set()
+
+
+def test_manual_handoff_failure_does_not_compact(tmp_path, monkeypatch):
+    lane, tg, session, _store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane, "internal_outcome", lambda: ("error", ""))
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    time.sleep(.05)
+    assert "/compact" not in session.commands
+    lane._stop.set()
+
+
+@pytest.mark.parametrize("ctx", [None, 29999])
+def test_automatic_failure_does_not_compact_below_threshold(tmp_path, monkeypatch, ctx):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    if ctx is None:
+        original_get = store.get
+        monkeypatch.setattr(store, "get", lambda key: replace(original_get(key), ctx_tokens=None))
+    else:
+        store.set_ctx_tokens(lane.key, ctx)
+    monkeypatch.setattr(lane, "internal_outcome", lambda: ("error", ""))
+    assert lane._start_handoff(compact_fallback_min=30000)
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    time.sleep(.05)
+    assert "/compact" not in session.commands
+    lane._stop.set()
+
+
+def test_successful_automatic_handoff_does_not_compact(tmp_path, monkeypatch):
+    lane, tg, session, _store, transcript, path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    assert lane._start_handoff(compact_fallback_min=30000)
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    time.sleep(.05)
+    assert session.commands.count("/new") == 1
+    assert "/compact" not in session.commands
     lane._stop.set()
 
 
