@@ -11,10 +11,11 @@ from agent2telegramtopic.routing import LaneKey
 
 class Telegram:
     def __init__(self):
-        self.messages, self.typings, self.edits = [], [], []
+        self.messages, self.typings, self.edits, self.options = [], [], [], []
 
     def send_message(self, key, text, **kwargs):
         self.messages.append((key, text))
+        self.options.append(kwargs)
 
     def send_chat_action(self, key, action):
         self.typings.append((key, action))
@@ -40,6 +41,7 @@ class Store:
     def __init__(self, activity=123.0):
         self.activity = activity
         self.touches = []
+        self.keepalives = []
 
     def set_busy(self, *args):
         pass
@@ -50,6 +52,9 @@ class Store:
 
     def set_ctx_tokens(self, *args):
         pass
+
+    def set_last_keepalive(self, key, ts):
+        self.keepalives.append((key, ts))
 
 
 def bridge(tmp_path, agent, activity=123.0):
@@ -114,6 +119,10 @@ def test_private_turn_finishes_from_transcript_without_telegram_or_activity(tmp_
     assert store.activity == before_activity and store.touches == []
     assert lane._last_activity_wall == activity_wall
     assert lane._private_boundary.exists()
+    if kind == "keepalive":
+        assert len(store.keepalives) == 1
+        assert store.keepalives[0][0] == lane.key
+        assert store.keepalives[0][1] >= activity_wall
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])
@@ -137,6 +146,31 @@ def test_private_refusal_is_error_and_private(tmp_path, monkeypatch, agent, fail
     assert done.wait(1)
     assert lane.internal_outcome() == ("error", "")
     assert tg.messages == [] and tg.typings == [] and tg.edits == []
+
+
+@pytest.mark.parametrize("context,expected", [(92000, "💤 Keepalive (context 92k)"),
+                                               (None, "💤 Keepalive (context unknown)")])
+def test_keepalive_notice_is_silent_and_uses_context_label(tmp_path, context, expected):
+    lane, tg, session, _store, transcript = bridge(tmp_path, "codex")
+    lane.idle_notices = True
+    lane._internal_context_tokens = lambda: context
+    done = lane.keepalive_internal()
+    assert session.submitted.wait(1)
+    complete(lane, transcript, "codex", successful_records("codex", "OK"))
+    assert done.wait(1)
+    assert tg.messages == [(lane.key, expected)]
+    assert tg.options == [{"disable_notification": True}]
+
+
+def test_failed_keepalive_does_not_advance_schedule_or_send_notice(tmp_path, monkeypatch):
+    monkeypatch.setattr(lane_module, "INTERNAL_COMMAND_TIMEOUT", 0.02)
+    lane, tg, session, store, _transcript = bridge(tmp_path, "codex")
+    lane.idle_notices = True
+    done = lane.keepalive_internal()
+    assert done.wait(0.5)
+    assert lane.internal_outcome()[0] == "timeout"
+    assert store.keepalives == []
+    assert tg.messages == []
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])

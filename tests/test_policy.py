@@ -1,4 +1,4 @@
-from agent2telegramtopic.policy import choose_eviction, needs_compact, should_compact_before_park
+from agent2telegramtopic.policy import choose_eviction, keepalive_due, needs_compact, should_compact_before_park
 from agent2telegramtopic.config import Config
 from agent2telegramtopic.state import Lane
 
@@ -57,3 +57,13 @@ def test_needs_compact_exact_boundaries_are_inclusive():
 def test_should_compact_before_park_uses_token_threshold():
     assert should_compact_before_park(lane(1, tokens=MIN_TOKENS), MIN_TOKENS)
     assert not should_compact_before_park(lane(1, tokens=MIN_TOKENS - 1), MIN_TOKENS)
+
+
+def test_keepalive_due_obeys_interval_handoff_and_phase():
+    assert keepalive_due(1600, 1000, None, None, 10, None)
+    assert not keepalive_due(1599.9, 1000, None, None, 10, None)
+    assert not keepalive_due(2200, 1000, 1700, None, 10, None)
+    assert keepalive_due(2300, 1000, 1700, None, 10, None)
+    assert not keepalive_due(2200, 1000, None, 1000, 10, None)
+    assert not keepalive_due(2200, 1000, None, None, 10, "writing")
+    assert not keepalive_due(2200, 1000, None, None, 0, None)

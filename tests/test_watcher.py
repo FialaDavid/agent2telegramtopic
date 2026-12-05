@@ -99,7 +99,8 @@ def test_app_wiring_controls_scheduled_idle_compaction(tmp_path, monkeypatch, op
     watcher = IdleWatcher(mux.lane_store, lambda _key: bridge,
                           lambda item: item._internal_context_tokens(),
                           idle_minutes=mux.idle_minutes, min_tokens=mux.compact_min_tokens,
-                          enabled=mux.idle_compact_enabled, clock=lambda: now[0])
+                          enabled=mux.idle_compact_enabled, keepalive_minutes=mux.keepalive_minutes,
+                          clock=lambda: now[0])
     mux.lane_store.upsert(make_lane())
     assert watcher.tick() == ([key] if expected else [])
     assert bridge.compacts == int(expected)
@@ -241,3 +242,116 @@ def test_noop_compaction_does_not_restart_after_next_idle_window(tmp_path):
 
     assert watcher.tick() == []
     assert session.commands == ["/compact"]
+
+
+@pytest.mark.parametrize("blocked", ["busy", "pending", "handoff", "handed_off", "stalled",
+                                     "dialog", "closing", "not_owned"])
+def test_keepalive_submission_obeys_lane_eligibility(blocked):
+    class Inbox:
+        def pending(self):
+            return [object()] if blocked == "pending" else []
+
+    class KeepaliveBridge(FakeBridge):
+        def __init__(self):
+            super().__init__()
+            self._turn_active = threading.Event()
+            self._closing = False
+            self._stall_armed = False
+            self._dialog = None
+            self.submitted = []
+
+        def _ensure_inbox(self):
+            return Inbox()
+
+        def keepalive_internal(self):
+            self.submitted.append(True)
+            return self.done
+
+    key = LaneKey(123, 81)
+    lane = make_lane(thread_id=81, last_activity=1000,
+                     busy=blocked == "busy")
+    if blocked == "handoff":
+        lane.handoff_phase = "writing"
+    if blocked == "handed_off":
+        lane.last_handoff = 1000
+    bridge = KeepaliveBridge()
+    if blocked == "closing":
+        bridge._closing = True
+    if blocked == "stalled":
+        bridge._stall_armed = True
+    if blocked == "dialog":
+        bridge._dialog = object()
+    watcher = IdleWatcher(LaneStore(":memory:"), lambda _key: bridge,
+                          lambda _bridge: 92000, keepalive_minutes=5,
+                          clock=lambda: 1300,
+                          owned_live=(lambda _key, _bridge: blocked != "not_owned"))
+    watcher.store.upsert(lane)
+
+    assert watcher.tick() == []
+    assert bridge.submitted == ([] if blocked else [True])
+
+
+def test_keepalive_runs_at_interval_then_waits_from_last_keepalive(tmp_path, monkeypatch):
+    from agent2telegramtopic.config import lane_state_dir
+    from agent2telegramtopic.lane import LaneBridge
+
+    class Telegram:
+        def send_message(self, *args, **kwargs):
+            pass
+
+        def send_chat_action(self, *args, **kwargs):
+            pass
+
+    class Session:
+        def __init__(self):
+            self.commands = []
+            self.submitted = threading.Event()
+
+        def send_command(self, command):
+            self.commands.append(command)
+            self.submitted.set()
+
+    key = LaneKey(123, 82)
+    store = LaneStore(":memory:")
+    start = time.time()
+    store.upsert(make_lane(thread_id=82, last_activity=start))
+    session = Session()
+    state = lane_state_dir("test", key.chat_id, key.thread_id, tmp_path)
+    state.mkdir(parents=True)
+    bridge = LaneBridge(Telegram(), key, state / "sent", state / "queue",
+                        agent="codex", session=session, lane_store=store)
+    transcript = tmp_path / "keepalive.jsonl"
+    transcript.write_text("")
+    bridge._transcript = transcript
+    bridge._last_resolve = float("inf")
+    now = [start + 299]
+    watcher = IdleWatcher(store, lambda _key: bridge, lambda _bridge: None,
+                          keepalive_minutes=5, clock=lambda: now[0],
+                          owned_live=lambda _key, _bridge: True)
+    assert watcher.tick() == []
+    assert session.commands == []
+
+    now[0] = start + 300
+    assert watcher.tick() == []
+    assert session.submitted.wait(1)
+    assert session.commands == ["[TG][AUTO] Keepalive: keeps this conversation's cache warm. Do nothing, use no tools, reply only: OK"]
+
+    with transcript.open("a") as stream:
+        for rec in ({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "keepalive"}},
+                    {"type": "event_msg", "payload": {"type": "agent_message", "message": "OK",
+                                                             "phase": "final_answer"}},
+                    {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "keepalive"}}):
+            stream.write(json.dumps(rec) + "\n")
+    monkeypatch.setattr("agent2telegramtopic.lane.time.time", lambda: now[0])
+    bridge.outbound_tick()
+    row = store.get(key)
+    assert row.last_keepalive == now[0]
+    assert row.last_activity == start
+
+    now[0] += 299
+    watcher.tick()
+    assert len(session.commands) == 1
+    now[0] += 1
+    watcher.tick()
+    assert session.submitted.wait(1)
+    assert len(session.commands) == 2

@@ -244,6 +244,12 @@ class LaneStore:
             db.execute("UPDATE lanes SET ctx_tokens = ? WHERE chat_id = ? AND thread_id = ?",
                        (ctx_tokens, key.chat_id, key.thread_id))
 
+    def set_last_keepalive(self, key: LaneKey, ts: float) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE lanes SET last_keepalive = ? WHERE chat_id = ? AND thread_id = ?",
+                       (ts, key.chat_id, key.thread_id))
+        self._changed()
+
     def mark_compacted(self, key: LaneKey, ts: float, ctx_tokens: int) -> None:
         with self._lock, self._connect() as db:
             db.execute("UPDATE lanes SET last_compact = ?, ctx_tokens = ? "

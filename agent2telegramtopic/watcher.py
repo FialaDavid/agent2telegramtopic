@@ -4,22 +4,38 @@ import logging
 import time
 from typing import Callable
 
-from agent2telegramtopic.policy import needs_compact
+from agent2telegramtopic.policy import keepalive_due, needs_compact
 from agent2telegramtopic.routing import LaneKey
 from agent2telegramtopic.state import LaneStore
+
+
+def _turn_in_progress(lane, bridge) -> bool:
+    active = getattr(bridge, "_turn_active", None)
+    return (lane.busy or (active is not None and active.is_set())
+            or getattr(bridge, "_internal_turn", False)
+            or getattr(bridge, "_closing", False))
+
+
+def _idle_blocked(lane, bridge) -> bool:
+    return (_turn_in_progress(lane, bridge)
+            or getattr(bridge, "_stall_armed", False)
+            or getattr(bridge, "_dialog", None) is not None)
 
 
 class IdleWatcher:
     def __init__(self, store: LaneStore, lane_provider: Callable[[LaneKey], object],
                  ctx_reader: Callable[[object], int | None], *, idle_minutes: int = 45,
                  min_tokens: int = 30000, enabled: bool = True, clock: Callable[[], float] = time.time,
-                 log: logging.Logger | None = None):
+                 log: logging.Logger | None = None, keepalive_minutes: int = 0,
+                 owned_live: Callable[[LaneKey, object], bool] | None = None):
         self.store = store
         self.lane_provider = lane_provider
         self.ctx_reader = ctx_reader
         self.idle_minutes = idle_minutes
         self.min_tokens = min_tokens
         self.enabled = enabled
+        self.keepalive_minutes = keepalive_minutes
+        self.owned_live = owned_live
         self.clock = clock
         self.log = log or logging.getLogger("agent2telegramtopic.watcher")
 
@@ -30,10 +46,7 @@ class IdleWatcher:
             bridge = self.lane_provider(key)
             if bridge is None:
                 continue
-            active_turn = getattr(bridge, "_turn_active", None)
-            if (lane.busy or (active_turn is not None and active_turn.is_set())
-                    or getattr(bridge, "_internal_turn", False)
-                    or getattr(bridge, "_closing", False)):
+            if _turn_in_progress(lane, bridge):
                 continue
             try:
                 ctx = self.ctx_reader(bridge)
@@ -41,15 +54,36 @@ class IdleWatcher:
                 ctx = None
             if ctx is None:
                 self.log.debug("Idle compaction skipped for lane %s: context tokens unknown", key)
-                continue
-            if ctx != lane.ctx_tokens:
+            elif ctx != lane.ctx_tokens:
                 self.store.set_ctx_tokens(key, ctx)
                 lane.ctx_tokens = ctx
             # Keep the context snapshot fresh even when only legacy idle
             # compaction is disabled by the keepalive/handoff settings.
             if not self.enabled:
-                continue
-            if not needs_compact(lane, self.clock(), self.idle_minutes * 60, self.min_tokens):
+                compact_due = False
+            else:
+                compact_due = (ctx is not None and needs_compact(
+                    lane, self.clock(), self.idle_minutes * 60, self.min_tokens))
+
+            if self.keepalive_minutes > 0:
+                # Task E's automatic handoff should get first refusal in this hook.
+                lock = getattr(bridge, "_internal_lock", None)
+                if lock is not None:
+                    try:
+                        with lock:
+                            current = self.store.get(key)
+                            inbox = bridge._ensure_inbox() if callable(getattr(bridge, "_ensure_inbox", None)) else None
+                            pending = bool(inbox and inbox.pending())
+                            owned = self.owned_live is not None and self.owned_live(key, bridge)
+                            blocked = (current is None or current.status != "live" or not owned
+                                       or _idle_blocked(current, bridge) or pending)
+                            if (not blocked and keepalive_due(self.clock(), current.last_activity,
+                                    current.last_keepalive, current.last_handoff,
+                                    self.keepalive_minutes, current.handoff_phase)):
+                                bridge.keepalive_internal()
+                    except Exception:
+                        self.log.exception("Could not start keepalive for lane %s", key)
+            if not compact_due:
                 continue
 
             before = ctx
@@ -67,10 +101,7 @@ class IdleWatcher:
                     if (current is None
                             or not needs_compact(current, self.clock(),
                                                  self.idle_minutes * 60, self.min_tokens)
-                            or getattr(bridge, "_closing", False)
-                            or getattr(bridge, "_turn_active", None) is not None
-                            and bridge._turn_active.is_set()
-                            or getattr(bridge, "_internal_turn", False)):
+                            or _idle_blocked(current, bridge)):
                         continue
                     done = bridge.compact_internal()
             except Exception:

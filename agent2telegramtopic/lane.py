@@ -370,6 +370,9 @@ class LaneBridge:
                          "tts_timeout", "file_marker", "outbox_dirs", "background_progress", "inbound_sender_label",
                          "claude_cmd", "stall_restart_s"):
                 setattr(self, name, getattr(config, name))
+            self.idle_notices = config.idle_notices
+        else:
+            self.idle_notices = False
         if getattr(self, "bot_name", None):
             _BOT_ELEVENLABS_KEYS.setdefault(self.bot_name, getattr(self, "elevenlabs_api_key", ""))
         self.lane_cwd = Path(lane_cwd) if lane_cwd is not None else None
@@ -2138,6 +2141,19 @@ class LaneBridge:
                 log.warning("could not acknowledge passed-through command: %s", type(exc).__name__)
         self._passthrough_command = ""
         if internal:
+            if (self._internal_kind == "keepalive" and self._lane_store is not None
+                    and self.internal_outcome()[0] == "success"):
+                completed_at = time.time()
+                self._lane_store.set_last_keepalive(self.key, completed_at)
+                if getattr(self, "idle_notices", False):
+                    context = self._internal_context_tokens()
+                    label = f"{context // 1000}k" if context is not None else "unknown"
+                    try:
+                        self.tg.send_message(self.key.chat_id,
+                                             f"💤 Keepalive (context {label})",
+                                             disable_notification=True)
+                    except Exception:
+                        log.warning("could not send keepalive notice", exc_info=True)
             if self._internal_kind == "compact" and self._internal_compaction_succeeded:
                 self._record_internal_compaction()
             elif self._internal_kind == "compact" and self._internal_compaction_noop:
