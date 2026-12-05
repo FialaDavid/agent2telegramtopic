@@ -1,0 +1,204 @@
+import os
+import time
+
+import pytest
+
+import agent2telegramtopic.lane as lane_module
+from agent2telegramtopic.state import Lane, LaneStore
+from test_lane_private_kinds import bridge, successful_records, complete
+
+
+HEADINGS = ["## Goal", "## Current state", "## Files involved", "## What changed",
+            "## What failed and why", "## Next step"]
+
+
+def valid_handoff():
+    return "\n\n".join(f"{heading}\n" + ("Context detail. " * 12) for heading in HEADINGS)
+
+
+def setup(tmp_path, agent="codex"):
+    lane, tg, session, _unused, transcript = bridge(tmp_path, agent)
+    lane.bot_name = "test-bot"
+    session.injected = []
+    session.inject = lambda text, origin_prefix=True: session.injected.append(text) or True
+    store = LaneStore(":memory:")
+    store.upsert(Lane(1, 2, "topic", "codex", "old-session", "live", False,
+                      123.0, None, 92000))
+    lane._lane_store = store
+    lane._internal_context_tokens = lambda: 92000
+    lane.tg.store = store
+    path = tmp_path / "HANDOFF.md"
+    path.write_text(valid_handoff(), encoding="utf-8")
+    os.utime(path, (time.time() + 1, time.time() + 1))
+    return lane, tg, session, store, transcript, path
+
+
+def finish_handoff(lane, transcript, session):
+    assert session.submitted.wait(1)
+    complete(lane, transcript, lane.agent, successful_records(lane.agent, "Inspect the new parser.\nMore detail"))
+
+
+def wait_release(lane):
+    assert lane._handoff_released.wait(2)
+
+
+def wait_notice(tg):
+    for _ in range(200):
+        if tg.messages:
+            return
+        time.sleep(.01)
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude-code"])
+def test_manual_handoff_archives_resets_and_prefixes_next_message(tmp_path, monkeypatch, agent):
+    lane, tg, session, store, transcript, path = setup(tmp_path, agent)
+    monkeypatch.setattr(store, "topic_titles", lambda: {lane.key: "topic"})
+    archives = []
+    archive_root = tmp_path / lane.bot_name / "archive"
+    monkeypatch.setattr(lane_module, "state_db_path", lambda _bot: tmp_path / "bot-state.db")
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda folder, record: archives.append((folder, record)))
+    assert lane._handle({"message": {"text": "/handoff", "message_id": 1}})
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands[-1] == ("/clear" if agent == "claude-code" else "/new")
+    assert len(archives) == 1
+    assert archives[0][0] == archive_root
+    record = archives[0][1]
+    assert record["bot"] == lane.bot_name
+    assert record["title"] == "topic"
+    assert record["created_at"] == lane_module.archive.transcript_created_at(transcript)
+    assert record["transcript"] == str(transcript.resolve())
+    assert record["chat"] == lane.key.chat_id and record["thread"] == lane.key.thread_id
+    assert record["agent"] == agent
+    assert record["summary"] == path.read_text()
+    assert record["summary_error"] is None
+    assert record["session_id"] == "old-session"
+    assert store.get(lane.key).handoff_pending is True
+    assert tg.messages[-1][1] == "🔄 Context handed off (92k → fresh). Next: Inspect the new parser."
+    assert tg.options[-1] == {"disable_notification": True}
+    assert lane._handle({"message": {"text": "continue", "message_id": 2}})
+    assert lane._session.injected[-1].startswith("[TG][AUTO] This topic continues")
+    assert lane._session.injected[-1].endswith("\ncontinue")
+    assert lane._handle({"message": {"text": "again", "message_id": 3}})
+    assert "This topic continues" not in lane._session.injected[-1]
+    lane._stop.set()
+
+
+@pytest.mark.parametrize("problem,reason", [
+    ("missing", "required headings are missing or repeated"),
+    ("order", "headings are out of order"),
+    ("short", "HANDOFF.md is too short"),
+    ("stale", "HANDOFF.md is stale"),
+])
+def test_validation_failures_keep_conversation(tmp_path, monkeypatch, problem, reason):
+    lane, tg, session, store, transcript, path = setup(tmp_path)
+    content = valid_handoff()
+    if problem == "missing":
+        content = content.replace("## Goal", "## Aim")
+    elif problem == "order":
+        content = content.replace("## Goal", "## TEMP").replace("## Next step", "## Goal").replace("## TEMP", "## Next step")
+    elif problem == "short":
+        content = "\n".join(HEADINGS)
+    path.write_text(content)
+    os.utime(path, (time.time() + (1 if problem != "stale" else -5),) * 2)
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands == [lane_module.HANDOFF_PROMPT_TEMPLATE.format(cwd=str(tmp_path.resolve()))]
+    assert tg.messages == [(lane.key, f"⚠️ Handoff failed ({reason}); conversation kept.")]
+    assert tg.options == [{"disable_notification": True}]
+    assert store.get(lane.key).handoff_pending is False
+    assert store.get(lane.key).handoff_phase is None
+    assert store.get(lane.key).last_activity == 123.0
+    lane._stop.set()
+
+
+def test_archive_failure_stops_before_reset(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: (_ for _ in ()).throw(OSError("disk")))
+    lane._start_handoff()
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands == [lane_module.HANDOFF_PROMPT_TEMPLATE.format(cwd=str(tmp_path.resolve()))]
+    assert tg.messages == [(lane.key, "⚠️ Handoff failed (archive failed); conversation kept.")]
+    assert store.get(lane.key).handoff_pending is False
+    assert store.get(lane.key).handoff_phase is None
+    assert store.get(lane.key).last_activity == 123.0
+    assert tg.options == [{"disable_notification": True}]
+    lane._stop.set()
+
+
+def test_reset_failure_keeps_conversation_without_pending_flag(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    original_send = session.send_command
+    def send(command):
+        if command == "/new":
+            raise RuntimeError("reset rejected")
+        original_send(command)
+    session.send_command = send
+    lane._start_handoff()
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    wait_notice(tg)
+    assert tg.messages == [(lane.key, "⚠️ Handoff written but the reset failed; conversation kept. See HANDOFF.md.")]
+    assert store.get(lane.key).handoff_pending is False
+    assert store.get(lane.key).handoff_phase is None
+    assert store.get(lane.key).last_activity == 123.0
+    assert tg.options == [{"disable_notification": True}]
+    lane._stop.set()
+
+
+def test_inbound_during_handoff_waits_and_is_replayed_in_order(tmp_path, monkeypatch):
+    lane, tg, session, store, transcript, _path = setup(tmp_path)
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    lane._start_handoff()
+    assert session.submitted.wait(1)
+    for msg_id, text in ((11, "first"), (12, "second")):
+        update = {"update_id": msg_id, "message": {"text": text, "message_id": msg_id}}
+        rid = lane._ensure_inbox().reserve(update)
+        lane._submit_inbound_update(update, rid)
+    assert lane._session.injected == []
+    finish_handoff(lane, transcript, session)
+    wait_release(lane)
+    lane._inbound_queue.join()
+    assert len(lane._session.injected) == 2
+    assert lane._session.injected[0].startswith("[TG][AUTO] This topic continues")
+    assert lane._session.injected[0].endswith("\nfirst")
+    assert lane._session.injected[1] == "second"
+    assert tg.options[-1] == {"disable_notification": True}
+    lane._stop.set()
+
+
+@pytest.mark.parametrize("busy_kind", ["turn", "private"])
+def test_busy_handoff_is_consumed_and_replies_once(tmp_path, busy_kind):
+    lane, tg, _session, store, _transcript, _path = setup(tmp_path)
+    if busy_kind == "turn":
+        lane._turn_active.set()
+    else:
+        lane._internal_turn = True
+        lane._turn_active.set()
+        lane._internal_turn_done.clear()
+        lane._internal_deadline = time.monotonic() + 10
+    update = {"update_id": 1, "message": {"text": "/handoff", "message_id": 1}}
+    rid = lane._ensure_inbox().reserve(update)
+    lane._submit_inbound_update(update, rid)
+    deadline = time.monotonic() + 2
+    while not tg.messages and time.monotonic() < deadline:
+        time.sleep(.01)
+    if busy_kind == "private":
+        # A private turn owns the worker until it completes. Its completion lets the
+        # queued command reach _handle, where the normal busy checks consume it.
+        lane._internal_turn = False
+        lane._internal_turn_done.set()
+    lane._inbound_queue.join()
+    assert lane._ensure_inbox().pending() == []
+    assert tg.messages == [(lane.key, "⏳ The agent is busy; try /handoff when it is idle.")]
+    assert lane._session.injected == []
+    lane._replay_pending_inbound()
+    assert len(tg.messages) == 1
+    assert tg.options == [{"disable_notification": True}]
+    lane._stop.set()

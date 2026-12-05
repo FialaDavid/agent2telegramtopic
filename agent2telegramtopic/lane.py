@@ -27,13 +27,14 @@ from datetime import datetime, timezone
 
 from .background import SubagentWatcher, _epoch as _record_wall_time
 from .durable import DurableInbox, DurableOutbox
-from .config import claude_rate_limits_file, cli_command, save_elevenlabs_key
+from .config import claude_rate_limits_file, cli_command, save_elevenlabs_key, state_db_path
 from .inbound import sender_label
 from .redaction import message_metadata, update_metadata
 from .routing import LaneKey
 from .telegram import split_message, TelegramError
 from .routing import GENERAL_THREAD_ID
 from . import dialog, readers, transcript, tts, usage
+from . import archive
 from .session import BLOCKED_BY_OVERLAY, SessionError
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ BOT_COMMANDS = [
     {"command": "usage", "description": "Model usage limits"},
     {"command": "new", "description": "Start a fresh conversation"},
     {"command": "renew", "description": "Archive this conversation and start a fresh one"},
+    {"command": "handoff", "description": "Save context and start a fresh conversation"},
     {"command": "rename", "description": "Rename this topic"},
     {"command": "setkey", "description": "Enable voice (your ElevenLabs API key)"},
     {"command": "voice", "description": "Toggle spoken (voice-note) replies"},
@@ -433,6 +435,9 @@ class LaneBridge:
         self._max_gap = 0.0
         self._stop = threading.Event()
         self._closing = False
+        self._handoff_active = False
+        self._handoff_released = threading.Event()
+        self._handoff_released.set()
         # Ported from agent2telegram attach.py::_init_inbound_worker_state (MIT).
         self._inbox = None
         self._inbound_queue = queue.Queue()
@@ -545,7 +550,14 @@ class LaneBridge:
                 waited_for_internal = False
                 timed_out = False
                 while True:
+                    while self._handoff_active:
+                        if self._stop.wait(0.05):
+                            # Event.wait returns immediately once shutdown starts.
+                            # Keep the handoff hold without spinning on the lock.
+                            time.sleep(0.05)
                     with self._internal_lock:
+                        if self._handoff_active:
+                            continue
                         if self._internal_timed_out:
                             timed_out = True
                             break
@@ -842,7 +854,7 @@ class LaneBridge:
                 f"👋 You're connected to a live *{agent}* session via Agent2TelegramTopic.\n\n"
                 "Just send a message — it goes straight to the agent. You can also send photos and files.\n\n"
                 f"🎤 Voice transcription: {voice}.\n\n"
-                "Commands: /help · /status · /usage · /new · /renew · /id · /setkey · /voice · /close")
+                "Commands: /help · /status · /usage · /new · /renew · /handoff · /id · /setkey · /voice · /close")
             return True
         if cmd == "id":
             self.tg.send_message(chat_id, f"Your Telegram id: `{chat_id}`")
@@ -855,6 +867,11 @@ class LaneBridge:
             return True
         if cmd == "new":
             return self._cmd_new(chat_id)
+        if cmd == "handoff":
+            if not self._start_handoff():
+                self.tg.send_message(chat_id, "⏳ The agent is busy; try /handoff when it is idle.",
+                                     disable_notification=True)
+            return True
         if cmd == "renew":
             self._clear_handoff_pending()
             try:
@@ -999,6 +1016,123 @@ class LaneBridge:
     def _send_reset(self) -> None:
         reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
         self._session.send_command(reset)
+
+    def _start_handoff(self) -> bool:
+        with self._internal_lock:
+            lane_row = self._lane_store.get(self.key) if self._lane_store is not None else None
+            if (self._closing or self._handoff_active or self._turn_active.is_set()
+                    or self._internal_turn or (lane_row is not None and
+                    (lane_row.busy or lane_row.handoff_phase is not None))):
+                return False
+            if self._lane_store is not None:
+                self._lane_store.set_handoff_phase(self.key, "writing")
+            self._handoff_active = True
+            self._handoff_released.clear()
+        threading.Thread(target=self._handoff_routine, daemon=True).start()
+        return True
+
+    def _handoff_notice(self, text: str) -> None:
+        try:
+            self.tg.send_message(self.key.chat_id, text, disable_notification=True)
+        except Exception:
+            log.warning("could not send handoff notice", exc_info=True)
+
+    def _handoff_release(self) -> None:
+        with self._internal_lock:
+            self._handoff_active = False
+            self._handoff_released.set()
+        self._replay_pending_inbound()
+
+    def _handoff_routine(self) -> None:
+        started = time.time()
+        reset_sent = False
+        context = None
+        try:
+            done = self.handoff_internal()
+            if done is None:
+                raise RuntimeError("writer turn could not start")
+            if not done.wait(INTERNAL_COMMAND_TIMEOUT + 1):
+                raise RuntimeError("writer turn timed out")
+            outcome, reply = self.internal_outcome()
+            if outcome != "success" or not reply.strip():
+                raise RuntimeError("writer turn did not complete successfully")
+            # Capture before reset changes the live transcript/session.
+            context = self._internal_context_tokens()
+            handoff_path = self.lane_cwd / "HANDOFF.md"
+            try:
+                with handoff_path.open("rb") as snapshot:
+                    content = snapshot.read().decode("utf-8")
+                    mtime = os.fstat(snapshot.fileno()).st_mtime
+            except Exception as exc:
+                raise RuntimeError("HANDOFF.md is missing or unreadable") from exc
+            headings = ["## Goal", "## Current state", "## Files involved", "## What changed",
+                        "## What failed and why", "## Next step"]
+            lines = content.splitlines()
+            positions = [lines.index(line) if line in lines else -1 for line in headings]
+            if mtime <= started:
+                raise RuntimeError("HANDOFF.md is stale")
+            if any(lines.count(line) != 1 for line in headings):
+                raise RuntimeError("required headings are missing or repeated")
+            if positions != sorted(positions):
+                raise RuntimeError("headings are out of order")
+            if len(content) < 300:
+                raise RuntimeError("HANDOFF.md is too short")
+            lane_row = self._lane_store.get(self.key) if self._lane_store is not None else None
+            transcript_path = self._transcript if self._transcript and self._transcript.exists() else None
+            try:
+                archive.write_archive(state_db_path(self.cfg.bot_name).parent / self.cfg.bot_name / "archive", {
+                    "bot": getattr(self.cfg, "bot_name", None), "chat": self.key.chat_id,
+                    "thread": self.key.thread_id,
+                    "title": self._lane_store.topic_titles().get(self.key) if self._lane_store else None,
+                    "agent": self.agent,
+                    "session_id": self.session_id or (lane_row.session_id if lane_row else None),
+                    "created_at": archive.transcript_created_at(transcript_path),
+                    "closed_at": archive.iso_utc(datetime.now(timezone.utc)),
+                    "transcript": str(transcript_path.resolve()) if transcript_path else None,
+                    "summary": content, "summary_error": None,
+                })
+            except Exception as exc:
+                raise RuntimeError("archive failed") from exc
+            if self._lane_store is not None:
+                self._lane_store.set_handoff_phase(self.key, "reset_sent")
+            try:
+                self._send_reset()
+            except Exception:
+                try:
+                    if self._lane_store is not None:
+                        self._lane_store.set_handoff_phase(self.key, None)
+                except Exception:
+                    log.warning("could not clear failed handoff phase", exc_info=True)
+                finally:
+                    self._handoff_release()
+                self._handoff_notice("⚠️ Handoff written but the reset failed; conversation kept. See HANDOFF.md.")
+                return
+            reset_sent = True
+            try:
+                if self._lane_store is not None:
+                    self._lane_store.finish_handoff(self.key, time.time())
+            except Exception:
+                # The reset was submitted; preserve reset_sent for restart recovery.
+                log.exception("handoff reset succeeded but final state could not be saved")
+                return
+            finally:
+                self._handoff_release()
+            label = f"{context // 1000}k" if context is not None else "unknown"
+            next_step = reply.strip().splitlines()[0][:200]
+            self._handoff_notice(f"🔄 Context handed off ({label} → fresh). Next: {next_step}")
+            return
+        except Exception as exc:
+            log.warning("handoff failed: %s", exc)
+            if not reset_sent:
+                try:
+                    if self._lane_store is not None:
+                        self._lane_store.set_handoff_phase(self.key, None)
+                except Exception:
+                    log.warning("could not clear failed handoff phase", exc_info=True)
+                finally:
+                    self._handoff_release()
+                reason = str(exc)
+                self._handoff_notice(f"⚠️ Handoff failed ({reason}); conversation kept.")
 
     def _clear_handoff_pending(self) -> None:
         store = self._lane_store
