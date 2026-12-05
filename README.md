@@ -84,6 +84,7 @@ when no message is waiting; streaming and unrecognised screens are ignored.
 | `/usage` | rate-limit usage of the agent (5-hour / 7-day windows, when they reset) |
 | `/new` | start a fresh conversation in this topic (`/clear` for Claude Code, `/new` for Codex) |
 | `/renew` | archive this conversation with a summary and start a fresh one |
+| `/handoff` | write `HANDOFF.md`, archive it and start a fresh conversation; the next message tells the agent to read `HANDOFF.md` first |
 | `/rename <name>` | rename this topic |
 | `/setkey <key>` | store your ElevenLabs key (your message is deleted right after) |
 | `/voice` | toggle spoken replies for this topic; transcripts are off by default, use `/voice t` / `/voice n` |
@@ -291,6 +292,8 @@ writes the first four keys; everything else is optional. Unknown keys are reject
 | `outbox_dirs` | `[]` | Extra folders the agent may send files from |
 | `background_progress` | `true` | Also show sub-agent / background-task progress |
 | `inbound_sender_label` | `false` | Prefix messages with sender and chat |
+
+Keepalive sends a hidden turn every `keepalive_minutes` of idle time to keep the prompt cache warm. An automatic handoff runs after `handoff_idle_hours` of idle time, or when the context reaches `handoff_ctx_tokens` and the pause is at least `idle_compact_minutes`; it runs at most once per idle period. If it fails, the bridge tries one `/compact` instead, only when context is at least `compact_min_tokens`. A silent early warning is sent once context passes 80% of `handoff_ctx_tokens`; scheduled idle compaction runs only when `keepalive_minutes`, `handoff_idle_hours` and `handoff_ctx_tokens` are all 0.
 
 Everything the bridge owns lives under `~/.agent2telegramtopic/`: `config.json`, `state/`
 (queues, offsets, per-topic state), `topics/`, `logs/`, `tmux/`.

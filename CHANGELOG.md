@@ -11,6 +11,11 @@ All notable changes are documented here, following [Keep a Changelog](https://ke
 - Add `stt_fallback_cmd`: a local transcription command used when ElevenLabs transcription fails; the agent sees the transcript marked as a local fallback.
 - Voice replies with transcripts (`/voice t`): the agent writes the reply twice — rich markdown for the text transcript, then a `<<<SPOKEN>>>` line and a speakable version for the voice note — so the transcript keeps headings, lists and tables.
 - Add stall recovery for Claude Code lanes: when a session makes no transcript progress, the inactivity notice now says what the agent was last doing and since when; after `stall_restart_s` (default 900 s, 0 disables) the session is restarted and resumed, and the unanswered messages are resent with a short note to the agent.
+- Add hidden keepalive turns every `keepalive_minutes`, with optional silent notices via `idle_notices`.
+- Add the `/handoff` command to archive the current context and continue in a fresh conversation.
+- Add automatic handoff after idle time or at a configured context size, with a `/compact` fallback.
+- Add a silent early warning when context reaches 80% of the automatic handoff threshold.
+- Send system notices silently, without a notification sound.
 
 ### Fixed
 - Wait briefly after Claude Code's Stop hook before finalizing a close summary, so a transcript record still being written can be archived.
