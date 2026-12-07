@@ -187,7 +187,6 @@ class Multiplexer:
             handoff_idle_hours=self.handoff_idle_hours,
             handoff_ctx_tokens=self.handoff_ctx_tokens,
             owned_live=lambda key, bridge: (key in self._started_lanes
-                                            and key not in self._outbound_started_lanes
                                             and self._lanes.get(key) is bridge),
             log=self.log,
         )
@@ -524,7 +523,8 @@ class Multiplexer:
                     pass
                 except OSError:
                     self.log.exception("could not clear private-turn boundary for recovered handoff %s", key)
-            for row in self.lane_store.list_all():
+            rows = self.lane_store.list_all()
+            for row in rows:
                 key = routing.LaneKey(row.chat_id, row.thread_id)
                 try:
                     lane = self._lane(key)
@@ -537,6 +537,17 @@ class Multiplexer:
                         live_keys.add(key)
                 except Exception:
                     self.log.exception("could not inspect lane %s during startup reconciliation", key)
+            handoff_keys = {
+                routing.LaneKey(row.chat_id, row.thread_id)
+                for row in rows
+                if row.status == "live"
+                and routing.LaneKey(row.chat_id, row.thread_id) not in live_keys
+                and self.handoff_ctx_tokens > 0
+                and row.ctx_tokens >= self.handoff_ctx_tokens
+                and not row.handoff_pending
+                and row.handoff_phase is None
+                and (row.last_handoff is None or row.last_handoff < row.last_activity)
+            }
             self.lane_store.reconcile(live_keys)
             for key in live_keys:
                 try:
@@ -544,6 +555,11 @@ class Multiplexer:
                 except Exception:
                     # One lane's failed activation/replay must not prevent other
                     # live sessions from reconciling on this startup.
+                    self.log.exception("could not start live lane %s during startup reconciliation", key)
+            for key in handoff_keys:
+                try:
+                    self._start_lane(key)
+                except Exception:
                     self.log.exception("could not start live lane %s during startup reconciliation", key)
         if not self.lane_states_root.exists():
             return

@@ -921,6 +921,117 @@ def test_startup_does_not_start_parked_lane_without_pending_inbox(tmp_path):
     assert starts == []
 
 
+def test_watcher_owns_started_lanes_but_not_outbound_only_lanes(tmp_path, monkeypatch):
+    import agent2telegramtopic.watcher as watcher_module
+
+    captured = {}
+
+    class Watcher:
+        def __init__(self, *args, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(watcher_module, "IdleWatcher", Watcher)
+    class ImmediateThread:
+        def __init__(self, *, target, daemon):
+            self.target = target
+        def start(self):
+            self.target()
+    monkeypatch.setattr("agent2telegramtopic.multiplexer.threading.Thread", ImmediateThread)
+
+    client = Client()
+    lanes = {}
+
+    class StubLane:
+        def __init__(self, key):
+            self.key = key
+            self.agent = ""
+            self._session = FakeSession()
+        def _activate_session(self): pass
+        def _prepare_start(self): pass
+        def _start_inbound_worker(self): pass
+        def _replay_pending_inbound(self): pass
+        def _outbound_loop(self): pass
+        def _typing_loop(self): pass
+
+    mux = Multiplexer(client, {8}, tmp_path / "bot", lambda key: lanes.setdefault(key, StubLane(key)),
+                      lane_states_root=tmp_path / "lanes", handoff_ctx_tokens=100)
+    started_key = LaneKey(123, 10)
+    outbound_key = LaneKey(123, 11)
+    started = mux._lane(started_key)
+    mux._start_lane(started_key)
+    outbound = mux._lane(outbound_key)
+    mux._start_outbound(outbound)
+    mux._stop.set()
+    mux._idle_watcher_loop()
+
+    assert captured["owned_live"](started_key, started) is True
+    assert captured["owned_live"](outbound_key, outbound) is False
+
+
+def test_startup_starts_dead_live_lane_owing_large_context_handoff(tmp_path, monkeypatch):
+    from agent2telegramtopic.state import Lane, LaneStore
+
+    class ImmediateThread:
+        def __init__(self, *, target, daemon):
+            self.target = target
+        def start(self):
+            self.target()
+    monkeypatch.setattr("agent2telegramtopic.multiplexer.threading.Thread", ImmediateThread)
+
+    class StubLane:
+        def __init__(self, key):
+            self.key = key
+            self.agent = ""
+            self._session = FakeSession()
+            self._session.alive = False
+        def _session_alive(self): return False
+        def _activate_session(self): pass
+        def _prepare_start(self): pass
+        def _start_inbound_worker(self): pass
+        def _replay_pending_inbound(self): pass
+        def _outbound_loop(self): pass
+        def _typing_loop(self): pass
+
+    def started(**changes):
+        case_dir = tmp_path / f"case-{started.counter}"
+        started.counter += 1
+        store = LaneStore(case_dir / "lanes.db")
+        key = LaneKey(123, 10)
+        values = dict(status="live", ctx_tokens=1000, handoff_pending=False,
+                      handoff_phase=None, last_handoff=None)
+        values.update(changes)
+        store.upsert(Lane(123, 10, "topic", "codex", "session", values["status"], False,
+                          100, None, values["ctx_tokens"], last_handoff=values["last_handoff"],
+                          handoff_pending=values["handoff_pending"], handoff_phase=values["handoff_phase"]))
+        lanes = {}
+        mux = Multiplexer(Client(), {8}, case_dir / "bot",
+                          lambda k: lanes.setdefault(k, StubLane(k)), lane_store=store,
+                          lane_states_root=case_dir / "lanes", handoff_ctx_tokens=1000)
+        mux._replay_startup_lanes()
+        result = key in mux._started_lanes
+        assert store.get(key).last_activity == 100
+        store._db.close()
+        return result
+
+    started.counter = 0
+    assert started() is True
+    assert started(ctx_tokens=999) is False
+    assert started(handoff_pending=True) is False
+    assert started(last_handoff=100) is False
+    assert started(status="parked") is False
+
+    case_dir = tmp_path / "zero-threshold"
+    store = LaneStore(case_dir / "lanes.db")
+    key = LaneKey(123, 10)
+    store.upsert(Lane(123, 10, "topic", "codex", "session", "live", False, 100, None, 1000))
+    lanes = {}
+    mux = Multiplexer(Client(), {8}, case_dir / "bot", lambda k: lanes.setdefault(k, StubLane(k)),
+                      lane_store=store, lane_states_root=case_dir / "lanes", handoff_ctx_tokens=0)
+    mux._replay_startup_lanes()
+    assert key not in mux._started_lanes
+    store._db.close()
+
+
 def test_new_topic_with_free_slot_is_queued_silently(tmp_path):
     from agent2telegramtopic.state import LaneStore
     sent = []

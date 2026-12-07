@@ -20,6 +20,8 @@ All notable changes are documented here, following [Keep a Changelog](https://ke
 ### Fixed
 - Wait briefly after Claude Code's Stop hook before finalizing a close summary, so a transcript record still being written can be archived.
 - After an idle `/compact`, the recorded context size is the post-compaction size from the transcript's compact boundary, not the stale pre-compaction usage.
+- Automatic handoff and keepalive now run on started lanes; previously no lane qualified, so neither ever fired.
+- After a restart, a lane that was live with context at or above `handoff_ctx_tokens` and not yet handed off is started again, so its automatic handoff still happens instead of the next message resuming the full context.
 
 ## [0.4.0] - 2026-11-10
 
