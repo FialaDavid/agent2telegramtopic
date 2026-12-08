@@ -743,10 +743,12 @@ class LaneBridge:
                 if command:
                     try:
                         was_active = self._turn_active.is_set()
-                        self._begin_turn()
+                        self._begin_turn(user_turn=False)
                         if not was_active:
                             self._passthrough_command = command
                         delivered = self._inject(command, origin_prefix=False)
+                        if delivered and command.split(maxsplit=1)[0].split("@", 1)[0].lower() == "/clear" and self._lane_store is not None:
+                            self._lane_store.set_user_turn_since_reset(self.key, False)
                         if not delivered:
                             self._turn_active.clear()
                             self._passthrough_command = ""
@@ -1024,6 +1026,8 @@ class LaneBridge:
                 self.tg.send_message(chat_id, "⚠️ Couldn't start a fresh conversation (the session may be busy or gone). Try again.")
             return True
         self._clear_handoff_pending()
+        if self._lane_store is not None:
+            self._lane_store.set_user_turn_since_reset(self.key, False)
         self.tg.send_message(chat_id, f"{archive_prefix}\n{message}" if archive_prefix else message)
         return True
 
@@ -1920,7 +1924,7 @@ class LaneBridge:
 
     # Ported from agent2telegram/attach.py::_begin_turn (MIT). Deltas: per-lane turn-end path,
     # LaneTelegram, and step-6 transcript identity.
-    def _begin_turn(self) -> None:
+    def _begin_turn(self, user_turn: bool = True) -> None:
         if self._turn_active.is_set():
             # Delta (10.2): Telegram may arrive during compaction, but the active internal
             # turn remains private until its own completion marker is observed.
@@ -1939,6 +1943,8 @@ class LaneBridge:
         if self._lane_store is not None:
             self._lane_store.set_busy(self.key, True)
             self._lane_store.touch(self.key, time.time())
+            if user_turn:
+                self._lane_store.set_user_turn_since_reset(self.key, True)
         self._turn_started = now
         self._turn_started_wall = time.time()
         self._turn_begun_at = now

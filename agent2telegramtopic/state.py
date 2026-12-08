@@ -29,6 +29,7 @@ class Lane:
     handoff_attempt: float | None = None
     handoff_pending: bool = False
     handoff_phase: str | None = None
+    user_turn_since_reset: bool = False
 
 
 class LaneStore:
@@ -73,6 +74,7 @@ class LaneStore:
                     handoff_attempt REAL,
                     handoff_pending INTEGER NOT NULL DEFAULT 0,
                     handoff_phase TEXT,
+                    user_turn_since_reset INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (chat_id, thread_id)
                 )"""
             )
@@ -100,6 +102,7 @@ class LaneStore:
                         handoff_attempt REAL,
                         handoff_pending INTEGER NOT NULL DEFAULT 0,
                         handoff_phase TEXT,
+                        user_turn_since_reset INTEGER NOT NULL DEFAULT 1,
                         PRIMARY KEY (chat_id, thread_id)
                     )"""
                 )
@@ -119,6 +122,7 @@ class LaneStore:
                 ("handoff_attempt", "REAL"),
                 ("handoff_pending", "INTEGER NOT NULL DEFAULT 0"),
                 ("handoff_phase", "TEXT"),
+                ("user_turn_since_reset", "INTEGER NOT NULL DEFAULT 1"),
             ):
                 if name not in columns:
                     db.execute(f"ALTER TABLE lanes ADD COLUMN {name} {declaration}")
@@ -154,14 +158,14 @@ class LaneStore:
 
     @staticmethod
     def _lane(row: tuple) -> Lane:
-        return Lane(*row[:6], bool(row[6]), *row[7:10], *row[10:13], bool(row[13]), row[14])
+        return Lane(*row[:6], bool(row[6]), *row[7:10], *row[10:13], bool(row[13]), row[14], bool(row[15]))
 
     def get(self, key: LaneKey) -> Lane | None:
         with self._lock, self._connect() as db:
             row = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
                 "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, "
-                "handoff_attempt, handoff_pending, handoff_phase FROM lanes "
+                "handoff_attempt, handoff_pending, handoff_phase, user_turn_since_reset FROM lanes "
                 "WHERE chat_id = ? AND thread_id = ?",
                 (key.chat_id, key.thread_id),
             ).fetchone()
@@ -173,8 +177,8 @@ class LaneStore:
                 """INSERT INTO lanes
                 (chat_id, thread_id, name, agent, session_id, status, busy,
                  last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff,
-                 handoff_attempt, handoff_pending, handoff_phase)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 handoff_attempt, handoff_pending, handoff_phase, user_turn_since_reset)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(chat_id, thread_id) DO UPDATE SET
                     name=excluded.name, agent=excluded.agent,
                     session_id=excluded.session_id, status=excluded.status,
@@ -182,11 +186,12 @@ class LaneStore:
                     last_compact=excluded.last_compact, ctx_tokens=excluded.ctx_tokens,
                     last_keepalive=excluded.last_keepalive, last_handoff=excluded.last_handoff,
                     handoff_attempt=excluded.handoff_attempt, handoff_pending=excluded.handoff_pending,
-                    handoff_phase=excluded.handoff_phase""",
+                    handoff_phase=excluded.handoff_phase,
+                    user_turn_since_reset=excluded.user_turn_since_reset""",
                 (lane.chat_id, lane.thread_id, lane.name, lane.agent, lane.session_id,
                  lane.status, int(lane.busy), lane.last_activity, lane.last_compact,
                  lane.ctx_tokens, lane.last_keepalive, lane.last_handoff, lane.handoff_attempt,
-                 int(lane.handoff_pending), lane.handoff_phase),
+                 int(lane.handoff_pending), lane.handoff_phase, int(lane.user_turn_since_reset)),
             )
         self._changed()
 
@@ -194,7 +199,7 @@ class LaneStore:
         with self._lock, self._connect() as db:
             rows = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase FROM lanes WHERE status = 'live'"
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase, user_turn_since_reset FROM lanes WHERE status = 'live'"
             ).fetchall()
         return [self._lane(row) for row in rows]
 
@@ -202,7 +207,7 @@ class LaneStore:
         with self._lock, self._connect() as db:
             rows = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase FROM lanes WHERE status = 'waiting' "
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase, user_turn_since_reset FROM lanes WHERE status = 'waiting' "
                 "ORDER BY last_activity"
             ).fetchall()
         return [self._lane(row) for row in rows]
@@ -212,7 +217,7 @@ class LaneStore:
         with self._lock, self._connect() as db:
             rows = db.execute(
                 "SELECT chat_id, thread_id, name, agent, session_id, status, busy, "
-                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase FROM lanes WHERE status != 'archived' "
+                "last_activity, last_compact, ctx_tokens, last_keepalive, last_handoff, handoff_attempt, handoff_pending, handoff_phase, user_turn_since_reset FROM lanes WHERE status != 'archived' "
                 "ORDER BY chat_id, thread_id"
             ).fetchall()
         return [self._lane(row) for row in rows]
@@ -235,7 +240,7 @@ class LaneStore:
                                      "WHERE status != 'archived' AND handoff_phase = 'reset_sent'").fetchall()
             db.execute("UPDATE lanes SET handoff_phase = NULL "
                        "WHERE status != 'archived' AND handoff_phase = 'writing'")
-            db.execute("UPDATE lanes SET handoff_pending = 1, last_handoff = ?, handoff_phase = NULL "
+            db.execute("UPDATE lanes SET handoff_pending = 1, last_handoff = ?, handoff_phase = NULL, user_turn_since_reset = 0 "
                        "WHERE status != 'archived' AND handoff_phase = 'reset_sent'", (ts,))
         self._changed()
         return [LaneKey(chat_id, thread_id) for chat_id, thread_id in reset_rows]
@@ -250,6 +255,11 @@ class LaneStore:
         with self._lock, self._connect() as db:
             db.execute("UPDATE lanes SET last_activity = ? WHERE chat_id = ? AND thread_id = ?",
                        (ts, key.chat_id, key.thread_id))
+
+    def set_user_turn_since_reset(self, key: LaneKey, value: bool) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE lanes SET user_turn_since_reset = ? WHERE chat_id = ? AND thread_id = ?",
+                       (int(value), key.chat_id, key.thread_id))
 
     def set_ctx_tokens(self, key: LaneKey, ctx_tokens: int) -> None:
         with self._lock, self._connect() as db:
@@ -282,7 +292,7 @@ class LaneStore:
 
     def finish_handoff(self, key: LaneKey, ts: float) -> None:
         with self._lock, self._connect() as db:
-            db.execute("UPDATE lanes SET handoff_pending = 1, last_handoff = ?, handoff_phase = NULL "
+            db.execute("UPDATE lanes SET handoff_pending = 1, last_handoff = ?, handoff_phase = NULL, user_turn_since_reset = 0 "
                        "WHERE chat_id = ? AND thread_id = ?", (ts, key.chat_id, key.thread_id))
         self._changed()
 

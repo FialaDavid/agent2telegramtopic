@@ -31,8 +31,8 @@ def should_compact_before_park(lane: Lane, min_tokens: int) -> bool:
 
 def keepalive_due(now: float, last_activity: float, last_keepalive: float | None,
                   last_handoff: float | None, keepalive_minutes: int,
-                  handoff_phase: str | None) -> bool:
-    if keepalive_minutes <= 0 or handoff_phase is not None:
+                  handoff_phase: str | None, user_turn_since_reset: bool = True) -> bool:
+    if keepalive_minutes <= 0 or handoff_phase is not None or not user_turn_since_reset:
         return False
     if last_handoff is not None and last_handoff >= last_activity:
         return False
@@ -50,7 +50,10 @@ def handoff_eligible(ctx: int | None, handoff_attempt: float | None,
 def auto_handoff_due(now: float, last_activity: float, ctx: int | None,
                      handoff_attempt: float | None, handoff_phase: str | None,
                      compact_min_tokens: int, handoff_idle_hours: float,
-                     handoff_ctx_tokens: int, idle_compact_minutes: int) -> bool:
+                     handoff_ctx_tokens: int, idle_compact_minutes: int,
+                     user_turn_since_reset: bool = True) -> bool:
+    if not user_turn_since_reset:
+        return False
     if not handoff_eligible(ctx, handoff_attempt, last_activity,
                             handoff_phase, compact_min_tokens):
         return False

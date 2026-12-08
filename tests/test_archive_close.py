@@ -535,7 +535,8 @@ def test_failed_status_migration_rolls_back_original_rows(tmp_path, monkeypatch)
         with pytest.raises(sqlite3.DatabaseError):
             LaneStore(path)
     reopened = LaneStore(path)
-    assert reopened.get(LaneKey(5, 6)) == Lane(5, 6, "orig", "codex", "sid", "parked", False, 1.0, None, 7)
+    assert reopened.get(LaneKey(5, 6)) == Lane(5, 6, "orig", "codex", "sid", "parked", False, 1.0, None, 7,
+                                               user_turn_since_reset=True)
 
 
 def test_message_in_an_archived_topic_resumes_the_same_session(world, tmp_path, monkeypatch):

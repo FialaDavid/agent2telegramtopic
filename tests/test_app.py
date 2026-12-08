@@ -57,7 +57,7 @@ def test_bridge_creation_persists_lane_row_before_compaction_updates(tmp_path, m
     assert row.status == "parked"
     assert row.session_id == ""
     preserved = replace(row, last_keepalive=1.5, last_handoff=2.5, handoff_attempt=3.5,
-                        handoff_pending=True, handoff_phase="writing")
+                        handoff_pending=True, handoff_phase="writing", user_turn_since_reset=True)
     bridge._lane_store.upsert(preserved)
     recreated = mux.lane_factory(key)
     assert recreated._lane_store.get(key) == preserved

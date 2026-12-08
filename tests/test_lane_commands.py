@@ -11,6 +11,7 @@ import pytest
 from agent2telegramtopic.lane import BOT_COMMANDS, LaneBridge
 from agent2telegramtopic.routing import LaneKey, reply_params
 from agent2telegramtopic.session import BLOCKED_BY_OVERLAY, SessionError
+from agent2telegramtopic.state import Lane, LaneStore
 from agent2telegramtopic import app as app_module
 from agent2telegramtopic import lane as lane_module
 
@@ -293,12 +294,29 @@ def test_new_clears_handoff_pending_only_after_reset_submission(tmp_path, fails,
         get=lambda _key: object(),
         topic_titles=lambda: {},
         set_handoff_pending=lambda _key, value: setattr(lane, "pending_value", value),
+        set_user_turn_since_reset=lambda _key, value: setattr(lane, "user_turn_value", value),
     )
     lane.pending_value = True
     if fails:
         lane._session = FakeSession(RuntimeError("session busy"))
     lane._cmd_new(1)
     assert lane.pending_value is expected_pending
+    lane._stop.set()
+
+
+def test_real_telegram_turn_sets_flag_and_passed_through_clear_resets_it(tmp_path):
+    lane, _tg = make_lane(tmp_path)
+    lane._lane_store = LaneStore(":memory:")
+    lane._lane_store.upsert(Lane(44, 12, "Topic", "claude-code", "session", "live",
+                                False, 1, None, 32000))
+
+    lane._begin_turn()
+    key = lane.key
+    assert lane._lane_store.get(key).user_turn_since_reset is True
+    lane._turn_active.clear()
+
+    assert lane._handle({"message": {"text": "/clear", "message_id": 9}})
+    assert lane._lane_store.get(key).user_turn_since_reset is False
     lane._stop.set()
 
 

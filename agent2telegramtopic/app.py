@@ -104,6 +104,7 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
             existing.handoff_attempt if existing is not None else None,
             existing.handoff_pending if existing is not None else False,
             existing.handoff_phase if existing is not None else None,
+            existing.user_turn_since_reset if existing is not None else False,
         ))
         resume = bool(known_session_id)
         base_cmd = config.claude_cmd if config.agent_kind == "claude-code" else config.codex_cmd

@@ -67,6 +67,7 @@ def test_keepalive_due_obeys_interval_handoff_and_phase():
     assert keepalive_due(2300, 1000, 1700, None, 10, None)
     assert not keepalive_due(2200, 1000, None, 1000, 10, None)
     assert not keepalive_due(2200, 1000, None, None, 10, "writing")
+    assert not keepalive_due(2200, 1000, None, None, 10, None, False)
     assert not keepalive_due(2200, 1000, None, None, 0, None)
 
 
@@ -76,6 +77,7 @@ def test_auto_handoff_due_idle_context_and_eligibility():
                 handoff_idle_hours=2, handoff_ctx_tokens=90000,
                 idle_compact_minutes=45)
     assert auto_handoff_due(8200, **base)  # idle-hours trigger
+    assert not auto_handoff_due(8200, **{**base, "user_turn_since_reset": False})
     ctx = {**base, "handoff_idle_hours": 0, "handoff_ctx_tokens": MIN_TOKENS}
     assert auto_handoff_due(3700, **ctx)
     assert not auto_handoff_due(3699.9, **ctx)

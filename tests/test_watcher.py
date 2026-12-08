@@ -28,9 +28,24 @@ class FakeBridge:
 
 
 def make_lane(*, thread_id=7, last_activity=1000, busy=False, ctx_tokens=40000,
-              last_compact=None, status="live"):
+              last_compact=None, status="live", user_turn_since_reset=True):
     return Lane(123, thread_id, f"Topic {thread_id}", "codex", f"session-{thread_id}",
-                status, busy, last_activity, last_compact, ctx_tokens)
+                status, busy, last_activity, last_compact, ctx_tokens,
+                user_turn_since_reset=user_turn_since_reset)
+
+
+def test_reset_empty_lane_does_not_keepalive_or_auto_handoff():
+    lane = make_lane(user_turn_since_reset=False)
+    key = LaneKey(123, 7)
+    bridge = FakeBridge()
+    now = [1000 + 7 * 3600]
+    watcher, _ = make_watcher([lane], {key: bridge}, now)
+    watcher.keepalive_minutes = 55
+    watcher.handoff_idle_hours = 6
+    watcher.enabled = False
+
+    assert watcher.tick() == []
+    assert bridge.compacts == 0
 
 
 def make_watcher(lanes, bridges, now):

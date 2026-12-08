@@ -83,7 +83,7 @@ def test_old_status_constraint_migrates_existing_lanes(tmp_path):
     db.close()
 
     store = LaneStore(db_path)
-    assert store.get(LaneKey(123, 7)) == make_lane(status="parked")
+    assert store.get(LaneKey(123, 7)) == make_lane(status="parked", user_turn_since_reset=True)
     waiting = make_lane(status="waiting")
     store.upsert(waiting)
     assert store.get(LaneKey(123, 7)) == waiting
@@ -109,9 +109,10 @@ def test_schema_migrations_add_handoff_columns_and_are_idempotent(tmp_path):
 
         for _ in range(2):
             store = LaneStore(db_path)
-            assert store.get(LaneKey(123, 7)) == make_lane(status="parked", session_id="s")
+            assert store.get(LaneKey(123, 7)) == make_lane(status="parked", session_id="s", user_turn_since_reset=True)
             columns = {row[1] for row in store._db.execute("PRAGMA table_info(lanes)")}
-            assert {"last_keepalive", "last_handoff", "handoff_attempt", "handoff_pending", "handoff_phase"} <= columns
+            assert {"last_keepalive", "last_handoff", "handoff_attempt", "handoff_pending", "handoff_phase", "user_turn_since_reset"} <= columns
+            assert store.get(LaneKey(123, 7)).user_turn_since_reset is True
 
 
 def test_handoff_fields_roundtrip_and_list_projections():
@@ -127,6 +128,26 @@ def test_handoff_fields_roundtrip_and_list_projections():
     assert store.list_live() == [live]
     assert store.list_waiting() == [waiting]
     assert store.list_all() == [live, waiting]
+
+
+def test_new_lane_starts_without_user_turn_and_handoff_reset_clears_flag():
+    store = LaneStore(":memory:")
+    new_lane = make_lane()
+    assert new_lane.user_turn_since_reset is False
+    lane = make_lane(user_turn_since_reset=True)
+    key = LaneKey(123, 7)
+    store.upsert(lane)
+    store.finish_handoff(key, 20)
+    assert store.get(key).user_turn_since_reset is False
+
+
+def test_recovered_handoff_reset_clears_user_turn_flag():
+    store = LaneStore(":memory:")
+    key = LaneKey(123, 7)
+    store.upsert(make_lane(user_turn_since_reset=True, handoff_phase="reset_sent"))
+
+    assert store.recover_handoffs(30) == [key]
+    assert store.get(key).user_turn_since_reset is False
 
 
 def test_waiting_status_persists_across_reopen(tmp_path):
