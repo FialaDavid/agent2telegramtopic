@@ -2,7 +2,11 @@
 each call would reach, chosen the way real tmux chooses it (-S, else $TMUX, else $TMUX_TMPDIR)."""
 import json
 import os
+import shutil
 import stat
+import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -83,3 +87,35 @@ def test_bridge_start_gives_its_agent_sessions_a_private_tmux_server(tmp_path, m
     app.use_private_tmux()
     assert os.environ["TMUX_TMPDIR"] == str(tmp_path / "bot" / "tmux")
     assert (tmp_path / "bot" / "tmux").is_dir()
+
+
+def test_bridge_start_creates_idle_private_tmux_server(monkeypatch):
+    tmux = shutil.which("tmux")
+    if tmux is None:
+        pytest.skip("tmux is not installed")
+
+    short_dir = Path(tempfile.mkdtemp(prefix="a2tt-", dir="/tmp"))
+    try:
+        set_config_path(short_dir / "config.json")
+        monkeypatch.setenv("TMUX", "/tmp/outer-tmux,123,0")
+        monkeypatch.delenv("TMUX_TMPDIR", raising=False)
+        app.use_private_tmux()
+        app.start_private_tmux_server()
+        socket = short_dir / "tmux" / f"tmux-{os.getuid()}" / "default"
+
+        sessions = subprocess.run(
+            ["tmux", "-S", str(socket), "list-sessions"], capture_output=True, text=True
+        )
+        assert sessions.returncode == 0
+        assert sessions.stdout == ""
+        exit_empty = subprocess.run(
+            ["tmux", "-S", str(socket), "show-options", "-g", "exit-empty"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert exit_empty.stdout.strip() == "exit-empty off"
+    finally:
+        socket = short_dir / "tmux" / f"tmux-{os.getuid()}" / "default"
+        subprocess.run(["tmux", "-S", str(socket), "kill-server"], check=False, capture_output=True)
+        shutil.rmtree(short_dir)

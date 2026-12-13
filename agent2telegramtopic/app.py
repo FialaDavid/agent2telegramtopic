@@ -55,6 +55,26 @@ def use_private_tmux() -> None:
     os.environ["TMUX_TMPDIR"] = str(tmux_dir)
 
 
+def start_private_tmux_server() -> None:
+    """Start the private tmux server at bridge start and keep it alive without sessions, so tools that
+    run in its context (permission probes after a reboot) work before the first Telegram message."""
+    if shutil.which("tmux") is None:
+        return
+    env = os.environ.copy()
+    env.pop("TMUX", None)
+    try:
+        subprocess.run(
+            ["tmux", "start-server", ";", "set-option", "-g", "exit-empty", "off"],
+            env=env,
+            check=True,
+            timeout=10,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        log.warning("Could not start private tmux server: %s", exc)
+
+
 def _lane_command(argv: list[str]) -> list[str]:
     """Start the agent so that CLI calls it makes (topic-edit) find this bot's config, not the default."""
     if is_default_instance():
@@ -342,6 +362,7 @@ def main(argv=None) -> int:
             log.error("%s", exc)
             return 2
         use_private_tmux()
+        start_private_tmux_server()
         bot = config.bot_name
         with single_instance_lock(lock_file(bot)):
             if raw.get("workdir"):
