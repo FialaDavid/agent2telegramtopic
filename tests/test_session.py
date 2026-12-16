@@ -139,6 +139,25 @@ class TmuxSessionSendKeysTests(unittest.TestCase):
 
         self.assertIn(("send-keys", "-t", "a2t-test", "Enter"), calls)
 
+    def test_inject_submits_message_with_invisible_format_characters(self):
+        calls = []
+        message = "finish cleaning\n\u2060 clean track lights\n\u2060 remove garbage"
+
+        class RenderedComposerTmux(_FocusedComposerTmux):
+            def __call__(self, *args, **kwargs):
+                result = super().__call__(*args, **kwargs)
+                if args[0] == "send-keys" and "-l" in args:
+                    self.pending = self.pending.replace("\u2060", "")
+                return result
+
+        tmux = RenderedComposerTmux(calls, {"#{pane_current_command}": "codex"})
+        with patch.object(session, "_tmux", side_effect=tmux), \
+             patch.object(session.time, "sleep"), \
+             patch.object(TmuxSession, "_exists", return_value=True):
+            self._bare(("codex",)).inject(message)
+
+        self.assertIn(("send-keys", "-t", "a2t-test", "Enter"), calls)
+
     def test_node_wrapper_for_expected_agent_allows_injection(self):
         calls = []
 

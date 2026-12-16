@@ -26,6 +26,7 @@ import shutil
 import os
 import subprocess
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import NamedTuple
@@ -101,7 +102,8 @@ def _is_menu_item(line: str) -> bool:
     return bool(_MENU_ITEM_RE.match(_strip_borders(line)))
 
 def _norm(text: str) -> str:
-    return " ".join((text or "").split()).lower()
+    visible = "".join(ch for ch in (text or "") if unicodedata.category(ch) != "Cf")
+    return " ".join(visible.split()).lower()
 
 MAX_TMUX_INJECTION_CHARS = 8000
 # `send-keys -l -- <text>` handing the whole message to the TUI in one burst silently corrupts
