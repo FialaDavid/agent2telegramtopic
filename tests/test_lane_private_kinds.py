@@ -201,10 +201,11 @@ def test_internal_timeout_outcome(tmp_path, monkeypatch, agent):
 def test_handoff_prompt_has_absolute_cwd_and_ordered_headings():
     cwd = "/a/lane"
     prompt = HANDOFF_PROMPT_TEMPLATE.format(cwd=cwd)
-    headings = ["## Goal", "## Current state", "## Files involved", "## What changed",
+    headings = ["## Standing facts", "## Goal", "## Current state", "## Files involved", "## What changed",
                 "## What failed and why", "## Next step"]
     assert f"{cwd}/HANDOFF.md" in prompt and f"{cwd}/PLAN.md" in prompt
     assert [prompt.index(item) for item in headings] == sorted(prompt.index(item) for item in headings)
+    assert prompt.index("## Standing facts") < prompt.index("## Goal")
 
 
 @pytest.mark.parametrize("kind,expected", [

@@ -10,12 +10,13 @@ from agent2telegramtopic.policy import auto_handoff_due
 from test_lane_private_kinds import bridge, successful_records, complete
 
 
-HEADINGS = ["## Goal", "## Current state", "## Files involved", "## What changed",
+HEADINGS = ["## Standing facts", "## Goal", "## Current state", "## Files involved", "## What changed",
             "## What failed and why", "## Next step"]
 
 
-def valid_handoff():
-    return "\n\n".join(f"{heading}\n" + ("Context detail. " * 12) for heading in HEADINGS)
+def valid_handoff(standing_facts="Context detail. " * 12):
+    return "\n\n".join(f"{heading}\n" + (standing_facts if heading == "## Standing facts" else "Context detail. " * 12)
+                         for heading in HEADINGS)
 
 
 def setup(tmp_path, agent="codex"):
@@ -35,8 +36,12 @@ def setup(tmp_path, agent="codex"):
     return lane, tg, session, store, transcript, path
 
 
-def finish_handoff(lane, transcript, session):
+def finish_handoff(lane, transcript, session, output=None):
     assert session.submitted.wait(1)
+    if output is not None:
+        path = lane.lane_cwd / "HANDOFF.md"
+        path.write_text(output, encoding="utf-8")
+        os.utime(path, (time.time() + 1, time.time() + 1))
     complete(lane, transcript, lane.agent, successful_records(lane.agent, "Inspect the new parser.\nMore detail"))
 
 
@@ -179,6 +184,7 @@ def test_manual_handoff_marks_idle_period_attempt(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("problem,reason", [
     ("missing", "required headings are missing or repeated"),
+    ("missing_standing", "required headings are missing or repeated"),
     ("order", "headings are out of order"),
     ("short", "HANDOFF.md is too short"),
     ("stale", "HANDOFF.md is stale"),
@@ -188,6 +194,8 @@ def test_validation_failures_keep_conversation(tmp_path, monkeypatch, problem, r
     content = valid_handoff()
     if problem == "missing":
         content = content.replace("## Goal", "## Aim")
+    elif problem == "missing_standing":
+        content = content.replace("## Standing facts", "## Durable facts")
     elif problem == "order":
         content = content.replace("## Goal", "## TEMP").replace("## Next step", "## Goal").replace("## TEMP", "## Next step")
     elif problem == "short":
@@ -204,6 +212,46 @@ def test_validation_failures_keep_conversation(tmp_path, monkeypatch, problem, r
     assert store.get(lane.key).handoff_pending is False
     assert store.get(lane.key).handoff_phase is None
     assert store.get(lane.key).last_activity == 123.0
+    lane._stop.set()
+
+
+def test_legacy_standing_facts_cannot_be_dropped(tmp_path):
+    lane, tg, session, _store, transcript, path = setup(tmp_path)
+    path.write_text("## Stálá fakta (nemazat)\n\nDevices have not arrived yet.\n\n" + valid_handoff())
+    os.utime(path, (time.time() + 1, time.time() + 1))
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session, valid_handoff("- none"))
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands == [lane_module.HANDOFF_PROMPT_TEMPLATE.format(cwd=str(tmp_path.resolve()))]
+    assert tg.messages == [(lane.key, "⚠️ Handoff failed (standing facts were dropped); conversation kept.")]
+    lane._stop.set()
+
+
+def test_standing_facts_carried_forward_allows_reset(tmp_path, monkeypatch):
+    lane, tg, session, _store, transcript, path = setup(tmp_path)
+    path.write_text("## Stálá fakta (nemazat)\n\nDevices have not arrived yet.\n")
+    os.utime(path, (time.time() + 1, time.time() + 1))
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session, valid_handoff("Devices have not arrived yet."))
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands[-1] == "/new"
+    assert tg.messages[-1][1].startswith("🔄 Context handed off")
+    lane._stop.set()
+
+
+def test_no_prior_handoff_allows_none_standing_facts(tmp_path, monkeypatch):
+    lane, tg, session, _store, transcript, path = setup(tmp_path)
+    path.unlink()
+    monkeypatch.setattr(lane_module.archive, "write_archive", lambda *_: None)
+    assert lane._start_handoff()
+    finish_handoff(lane, transcript, session, valid_handoff("- none"))
+    wait_release(lane)
+    wait_notice(tg)
+    assert session.commands[-1] == "/new"
+    assert tg.messages[-1][1].startswith("🔄 Context handed off")
     lane._stop.set()
 
 

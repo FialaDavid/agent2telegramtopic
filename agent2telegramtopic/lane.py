@@ -89,7 +89,18 @@ CLOSE_SUMMARY_PROMPT = (
     "points. Do not use tools.")
 KEEPALIVE_PROMPT = "[TG][AUTO] Keepalive: keeps this conversation's cache warm. Do nothing, use no tools, reply only: OK"
 HANDOFF_PROMPT_TEMPLATE = (
-    "[TG][AUTO] Context handoff. Write {cwd}/HANDOFF.md (overwrite) in the language of this conversation with exactly these level-2 headings, in this order: ## Goal, ## Current state, ## Files involved, ## What changed, ## What failed and why, ## Next step. Under \"What failed and why\" list dead ends that were ruled out. If {cwd}/PLAN.md exists, mention it under Current state. Do not do any other work. When the file is written, reply with one line: the next step.")
+    "[TG][AUTO] Context handoff. Before overwriting, read {cwd}/HANDOFF.md if it exists and carry its standing-facts section (under ## Standing facts, or an older hand-written section such as ## Stálá fakta…) over into ## Standing facts, updating only what changed. Standing facts are durable facts about the world the user stated that the next session must not ask again (what exists or does not, how things are powered or wired, constraints, decisions); never progress or plans; if there are none yet write - none. Write {cwd}/HANDOFF.md (overwrite) in the language of this conversation with exactly these level-2 headings, in this order: ## Standing facts, ## Goal, ## Current state, ## Files involved, ## What changed, ## What failed and why, ## Next step. Under \"What failed and why\" list dead ends that were ruled out. If {cwd}/PLAN.md exists, mention it under Current state. Do not do any other work. When the file is written, reply with one line: the next step.")
+
+
+def _standing_facts_body(content: str) -> str:
+    lines = content.splitlines()
+    start = next((i for i, line in enumerate(lines)
+                  if line.startswith("## Standing facts") or line.startswith("## Stálá fakta")), None)
+    if start is None:
+        return ""
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    body = "\n".join(lines[start + 1:end]).strip()
+    return "" if not body or body.lower() == "- none" else body
 SUSPICIOUS_TURN_SECONDS = 3.0
 # Ported from agent2telegram attach.py (MIT).
 INJECT_ATTEMPTS = 3
@@ -1092,6 +1103,12 @@ class LaneBridge:
             return True
 
         try:
+            handoff_path = self.lane_cwd / "HANDOFF.md"
+            try:
+                previous_content = handoff_path.read_text(encoding="utf-8")
+            except Exception:
+                previous_content = ""
+            previous_standing_facts = _standing_facts_body(previous_content)
             done = self.handoff_internal()
             if done is None:
                 raise RuntimeError("writer turn could not start")
@@ -1104,14 +1121,13 @@ class LaneBridge:
                 raise RuntimeError("writer turn did not complete successfully")
             # Capture before reset changes the live transcript/session.
             context = self._internal_context_tokens()
-            handoff_path = self.lane_cwd / "HANDOFF.md"
             try:
                 with handoff_path.open("rb") as snapshot:
                     content = snapshot.read().decode("utf-8")
                     mtime = os.fstat(snapshot.fileno()).st_mtime
             except Exception as exc:
                 raise RuntimeError("HANDOFF.md is missing or unreadable") from exc
-            headings = ["## Goal", "## Current state", "## Files involved", "## What changed",
+            headings = ["## Standing facts", "## Goal", "## Current state", "## Files involved", "## What changed",
                         "## What failed and why", "## Next step"]
             lines = content.splitlines()
             positions = [lines.index(line) if line in lines else -1 for line in headings]
@@ -1121,6 +1137,8 @@ class LaneBridge:
                 raise RuntimeError("required headings are missing or repeated")
             if positions != sorted(positions):
                 raise RuntimeError("headings are out of order")
+            if previous_standing_facts and not _standing_facts_body(content):
+                raise RuntimeError("standing facts were dropped")
             if len(content) < 300:
                 raise RuntimeError("HANDOFF.md is too short")
             lane_row = self._lane_store.get(self.key) if self._lane_store is not None else None
