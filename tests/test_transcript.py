@@ -8,6 +8,7 @@ from agent2telegramtopic.transcript import (
     codex_model,
     codex_rollout_id,
     codex_rollout_path,
+    codex_turn_open,
     find_codex_rollout,
 )
 
@@ -128,8 +129,27 @@ def test_find_codex_rollout_selects_newest_recent_matching_cwd(tmp_path):
     unrelated = rollout("rollout-other-b.jsonl", other, 30)
     malformed = rollout("rollout-bad-c.jsonl", cwd, 40, "{bad}")
     newest = rollout("rollout-new-d.jsonl", cwd, 20)
+    subagent = rollout("rollout-subagent-e.jsonl", cwd, 30, json.dumps({
+        "type": "session_meta", "payload": {
+            "cwd": str(cwd), "id": "sub", "thread_source": "subagent",
+        },
+    }))
     assert find_codex_rollout(root, cwd, 15) == newest
     assert find_codex_rollout(root, cwd, 50) is None
+
+
+def test_codex_turn_open_reads_lifecycle_events_backwards_in_chunks(tmp_path):
+    path = tmp_path / "rollout.jsonl"
+    path.write_text(json.dumps({"type": "event_msg", "payload": {"type": "task_started"}}) + "\n")
+    with path.open("a") as transcript:
+        transcript.write((json.dumps({"type": "event_msg", "payload": {"type": "other"}}) + "\n") * 5000)
+    assert codex_turn_open(path) is True
+    with path.open("a") as transcript:
+        transcript.write(json.dumps({"type": "event_msg", "payload": {"type": "task_complete"}}) + "\n")
+    assert codex_turn_open(path) is False
+    with path.open("a") as transcript:
+        transcript.write(json.dumps({"type": "event_msg", "payload": {"type": "turn_aborted"}}) + "\n")
+    assert codex_turn_open(path) is False
 
 
 def test_codex_rollout_id_uses_meta_then_filename_uuid(tmp_path):

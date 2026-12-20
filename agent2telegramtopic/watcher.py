@@ -7,6 +7,7 @@ from typing import Callable
 from agent2telegramtopic.policy import auto_handoff_due, keepalive_due, needs_compact
 from agent2telegramtopic.routing import LaneKey
 from agent2telegramtopic.state import LaneStore
+from agent2telegramtopic.transcript import codex_turn_open
 
 
 def _turn_in_progress(lane, bridge) -> bool:
@@ -79,6 +80,13 @@ class IdleWatcher:
                             owned = self.owned_live is not None and self.owned_live(key, bridge)
                             blocked = (current is None or current.status != "live" or not owned
                                        or _idle_blocked(current, bridge) or pending)
+                            transcript_path = getattr(bridge, "_transcript", None)
+                            blocked = (blocked or (
+                                getattr(bridge, "agent", None) == "codex"
+                                and transcript_path is not None
+                                and transcript_path.exists()
+                                and codex_turn_open(transcript_path)
+                            ))
                             if (not blocked and auto_handoff_due(self.clock(), current.last_activity,
                                     ctx, current.handoff_attempt, current.handoff_phase,
                                     self.min_tokens, self.handoff_idle_hours,

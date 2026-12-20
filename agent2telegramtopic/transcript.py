@@ -135,8 +135,11 @@ def find_codex_rollout(
             if not isinstance(entry, dict) or entry.get("type") != "session_meta":
                 continue
             payload = entry.get("payload")
+            source = payload.get("source") if isinstance(payload, dict) else None
             if (
                 isinstance(payload, dict)
+                and payload.get("thread_source") != "subagent"
+                and not (isinstance(source, dict) and "subagent" in source)
                 and isinstance(payload.get("cwd"), str)
                 and isinstance(payload.get("id"), str)
                 and str(Path(payload["cwd"]).resolve()) == expected_cwd
@@ -145,6 +148,39 @@ def find_codex_rollout(
         return max(matches, key=lambda match: match[0])[1] if matches else None
     except OSError:
         return None
+
+
+def codex_turn_open(path: str | Path) -> bool:
+    """Return whether the latest Codex lifecycle event starts an open turn."""
+    chunk_size = 64 * 1024
+    try:
+        with open(path, "rb") as transcript:
+            transcript.seek(0, 2)
+            position = transcript.tell()
+            remainder = b""
+            while position > 0:
+                length = min(chunk_size, position)
+                position -= length
+                transcript.seek(position)
+                chunk = transcript.read(length) + remainder
+                lines = chunk.split(b"\n")
+                remainder = lines.pop(0) if position > 0 else b""
+                for raw_line in reversed(lines):
+                    try:
+                        entry = json.loads(raw_line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(entry, dict) or entry.get("type") != "event_msg":
+                        continue
+                    payload = entry.get("payload")
+                    if not isinstance(payload, dict) or payload.get("type") not in {
+                        "task_started", "task_complete", "turn_aborted",
+                    }:
+                        continue
+                    return payload["type"] == "task_started"
+    except OSError:
+        return False
+    return False
 
 
 def codex_rollout_id(path: str | Path) -> str | None:

@@ -496,3 +496,34 @@ def test_automatic_handoff_skips_unknown_or_low_context(tmp_path, ctx):
                           owned_live=lambda _key, _bridge: True)
     watcher.tick()
     assert bridge.starts == 0
+
+
+@pytest.mark.parametrize(("lifecycle", "expected"), [("task_started", 0), ("task_complete", 1)])
+def test_codex_open_turn_defers_automatic_handoff(tmp_path, lifecycle, expected):
+    class Bridge(FakeBridge):
+        def __init__(self):
+            super().__init__(ctx=90000)
+            self.agent = "codex"
+            self._transcript = tmp_path / "rollout.jsonl"
+            self._transcript.write_text(json.dumps({
+                "type": "event_msg", "payload": {"type": lifecycle},
+            }) + "\n")
+            self._turn_active = threading.Event()
+            self._dialog = None
+            self._closing = self._stall_armed = False
+            self.starts = 0
+
+        def _ensure_inbox(self): return None
+        def _start_handoff(self, *, compact_fallback_min=None): self.starts += 1
+        def keepalive_internal(self): pass
+
+    key = LaneKey(123, 92)
+    store = LaneStore(tmp_path / "open-turn.db")
+    store.upsert(make_lane(thread_id=92, last_activity=1000))
+    bridge = Bridge()
+    watcher = IdleWatcher(store, lambda _key: bridge, lambda _bridge: 90000,
+                          enabled=False, handoff_idle_hours=1, handoff_ctx_tokens=80000,
+                          keepalive_minutes=0, clock=lambda: 5000,
+                          owned_live=lambda _key, _bridge: True)
+    watcher.tick()
+    assert bridge.starts == expected
