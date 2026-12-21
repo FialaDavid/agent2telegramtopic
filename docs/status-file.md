@@ -19,6 +19,8 @@ compaction, title change).
   "started_at": 1793440000,
   "updated_at": 1793443221,
   "heartbeat_seconds": 15,
+  "default_model": null,
+  "default_effort": null,
   "lanes": [
     {
       "chat": 123456789,
@@ -34,7 +36,9 @@ compaction, title change).
       "last_compact": 1793400000,
       "ctx_tokens": 84213,
       "ctx_window": null,
-      "model": "claude-opus-4-8"
+      "model": "claude-opus-4-8",
+      "selected_model": null,
+      "selected_effort": null
     }
   ]
 }
@@ -60,8 +64,13 @@ Rules:
   `null` if never.
 - `ctx_window`: Claude lanes use the latest `context_window.context_window_size` from statusLine,
   matched by resolved cwd; Codex lanes and unmatched or unavailable values are `null`.
-- `model`: the latest real assistant model from the lane's transcript; `null` when unavailable.
   Compute a percentage only when both `ctx_tokens` and `ctx_window` are non-null.
+- `model`: the latest real assistant model from the lane's transcript; `null` when unavailable.
+  Codex reads only `turn_context` records.
+- `selected_model` and `selected_effort`: validated configured choice (lane override or default),
+  distinct from `model`, which remains the last-used transcript model.
+- `default_model` and `default_effort`: validated master defaults derived from launch arguments.
+  All four fields are optional for schema 1 readers and writers.
 - Staleness: treat the bridge as hung or stopped when
   `now - updated_at > 3 * heartbeat_seconds + 30`.
 - Ignore unknown keys; tolerate a missing file (bridge never started). The file is not removed on

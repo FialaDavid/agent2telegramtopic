@@ -66,6 +66,7 @@ def test_bridge_creation_persists_lane_row_before_compaction_updates(tmp_path, m
 
 
 def test_restart_attach_keeps_launch_argv_and_uses_agent_executable_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty"))
     captured = []
     class Session:
         def __init__(self, argv, **kwargs):

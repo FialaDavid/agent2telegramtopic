@@ -82,6 +82,7 @@ when no message is waiting; streaming and unrecognised screens are ignored.
 | `/start`, `/help` | short intro |
 | `/status` | session, queue and voice status of this topic |
 | `/usage` | rate-limit usage of the agent (5-hour / 7-day windows, when they reset) |
+| `/model` | choose this topic's model and reasoning effort; `/model default` resets to the configured default |
 | `/new` | start a fresh conversation in this topic (`/clear` for Claude Code, `/new` for Codex) |
 | `/renew` | archive this conversation with a summary and start a fresh one |
 | `/handoff` | write `HANDOFF.md`, archive it and start a fresh conversation; the next message tells the agent to read `HANDOFF.md` first |
@@ -92,7 +93,7 @@ when no message is waiting; streaming and unrecognised screens are ignored.
 | `/exit`, `/quit` | not passed to the agent; use `/close` or `/new` instead |
 | `/close` | Archive this topic (summary saved; writing again resumes) |
 
-Other `/commands` are passed through to the agent.
+Other `/commands` are passed through to the agent. `/model` and `/effort` are managed locally for configured Codex and Claude Code topics.
 
 To hand a message to a topic's agent from a local automation, run
 `agent2telegramtopic send --thread ID [--chat ID] (--text TEXT | --text-file PATH)`.

@@ -33,7 +33,7 @@ from .redaction import message_metadata, update_metadata
 from .routing import LaneKey
 from .telegram import split_message, TelegramError
 from .routing import GENERAL_THREAD_ID
-from . import dialog, readers, transcript, tts, usage, policy
+from . import dialog, readers, transcript, tts, usage, policy, modelsel
 from . import archive
 from .session import BLOCKED_BY_OVERLAY, SessionError
 
@@ -45,6 +45,7 @@ BOT_COMMANDS = [
     {"command": "help", "description": "Intro and what you can send"},
     {"command": "status", "description": "Bridge health and queue status"},
     {"command": "usage", "description": "Model usage limits"},
+    {"command": "model", "description": "Choose this topic's model and effort"},
     {"command": "new", "description": "Start a fresh conversation"},
     {"command": "renew", "description": "Archive this conversation and start a fresh one"},
     {"command": "handoff", "description": "Save context and start a fresh conversation"},
@@ -341,6 +342,10 @@ class LaneBridge:
         self._owner_chat = self.key.chat_id
         # Delta (a): lane-scoped paths, passed from config.lane_state_file(...).
         self._sent_path = Path(sent_path)
+        self.model_path = self._sent_path.parent / "model.json"
+        self.model_default = (None, None)
+        self.master_choice = lambda: self.model_default
+        self._model_menu = None
         self._queue_root = Path(queue_root)
         self._voice_state_path = self._sent_path.parent / "voice_mode"
         self._voice_on = self._load_voice_state()
@@ -872,8 +877,10 @@ class LaneBridge:
                 f"👋 You're connected to a live *{agent}* session via Agent2TelegramTopic.\n\n"
                 "Just send a message — it goes straight to the agent. You can also send photos and files.\n\n"
                 f"🎤 Voice transcription: {voice}.\n\n"
-                "Commands: /help · /status · /usage · /new · /renew · /handoff · /id · /setkey · /voice · /close")
+                "Commands: /help · /status · /usage · /model · /effort · /new · /renew · /handoff · /id · /setkey · /voice · /close")
             return True
+        if cmd in ("model", "effort") and self.agent in ("codex", "claude-code") and self.model_default[0]:
+            return self._topic_model_command(cmd, arg, chat_id)
         if cmd == "id":
             self.tg.send_message(chat_id, f"Your Telegram id: `{chat_id}`")
             return True
@@ -950,6 +957,156 @@ class LaneBridge:
             return True
         return False
 
+    def _selected_model(self):
+        return modelsel.selected(self.model_path, self.model_default, self.agent)
+
+    def _last_model(self):
+        if not self._transcript:
+            return None
+        read = transcript.codex_model if self.agent == "codex" else transcript.claude_model
+        return read(self._transcript)
+
+    def _topic_model_command(self, cmd, arg, chat_id):
+        with self._internal_lock:
+            self._expire_model_menu()
+            if cmd == "model" and arg.lower() == "default":
+                return self._topic_model_apply(chat_id, None, None, clear=True, own_inbound=True)
+            model, effort = self._selected_model()
+            models = modelsel.catalog(self.agent, self.model_default[0])
+            if not models:
+                self.tg.send_message(chat_id, "Model catalog unavailable. Use /model default to reset.")
+                return True
+            if cmd == "effort":
+                if not arg:
+                    return self._show_model_menu(models, model)
+                if arg not in models.get(model, ()):
+                    self.tg.send_message(chat_id, "Unsupported reasoning effort.")
+                    return True
+                return self._topic_model_apply(chat_id, model, arg, own_inbound=True)
+            if not arg:
+                return self._show_model_menu(models)
+            parts = arg.split()
+            target = parts[0]
+            levels = models.get(target, ())
+            if not levels or len(parts) > 2 or (len(parts) == 2 and parts[1] not in levels):
+                self.tg.send_message(chat_id, "Unknown model or unsupported effort. See /model for choices.")
+                return True
+            if len(parts) == 1 and effort not in levels and len(levels) > 1:
+                return self._show_model_menu(models, target)
+            chosen = parts[1] if len(parts) == 2 else effort if effort in levels else levels[0]
+            return self._topic_model_apply(chat_id, target, chosen, own_inbound=True)
+
+    def _expire_model_menu(self, note="Menu expired."):
+        if self._model_menu:
+            mid, _ = self._model_menu
+            self._model_menu = None
+            self.tg.edit_clear_keyboard(self.key.chat_id, mid, note)
+
+    def _show_model_menu(self, models, target=None):
+        current, effort = self._selected_model()
+        if target is None:
+            selection = " / ".join(x for x in (current, effort) if x)
+            text = f"Choose a model\nSelected: {selection}\nLast used: {self._last_model() or 'unknown'}"
+            options = [("✓ " + m if m == current else m, "model", m) for m in models]
+            options.append(("Reset to master", "default", None))
+        else:
+            text = f"Choose reasoning effort for {target}"
+            options = [("✓ " + e if (target, e) == (current, effort) else e, "effort", e)
+                       for e in models.get(target, ())]
+        options.append(("Cancel", "cancel", None))
+        tokens, rows = {}, []
+        for label, kind, value in options:
+            token = "mdl:" + secrets.token_hex(8)
+            tokens[token] = (kind, target, value)
+            rows.append([{"text": label, "callback_data": token}])
+        mid = self.tg.send_inline_keyboard(self.key.chat_id, text, rows)
+        if mid is not None:
+            self._model_menu = (mid, tokens)
+        else:
+            self.tg.send_message(self.key.chat_id, "Could not open the model menu. Try /model again.")
+        return True
+
+    def _model_callback(self, cq):
+        with self._internal_lock:
+            msg = cq.get("message") or {}
+            if (not self._model_menu or msg.get("message_id") != self._model_menu[0]
+                    or (msg.get("chat") or {}).get("id") != self.key.chat_id
+                    or cq["data"] not in self._model_menu[1]):
+                return "Tahle volba už neplatí."
+            kind, target, value = self._model_menu[1][cq["data"]]
+            self._expire_model_menu("Volba uzavřena.")
+            if kind == "cancel":
+                return "Zrušeno."
+            if kind == "default":
+                self._topic_model_apply(self.key.chat_id, None, None, clear=True)
+                return None
+            models = modelsel.catalog(self.agent, self.model_default[0])
+            if kind == "model" and value in models:
+                self._show_model_menu(models, value)
+            elif kind == "effort" and value in models.get(target, ()):
+                self._topic_model_apply(self.key.chat_id, target, value)
+            else:
+                return "Tahle volba už neplatí."
+            return None
+
+    def _topic_model_apply(self, chat_id, model, effort, clear=False, own_inbound=False):
+        with self._internal_lock:
+            previous = modelsel.load(self.model_path, self.agent)
+            desired = self.master_choice() if clear else (model, effort)
+            if (not clear or not previous) and desired == self._selected_model():
+                self.tg.send_message(chat_id, "Model choice is already active.")
+                return True
+            lane = self._lane_store.get(self.key) if self._lane_store is not None else None
+            try:
+                _, focused = self._session.dialog_snapshot()
+            except Exception:
+                focused = False
+            background = self._bg_status
+            if self.agent == "codex" and self._transcript:
+                background = background or transcript.codex_turn_open(self._transcript)
+            if self.agent == "claude-code" and self._transcript:
+                background = background or SubagentWatcher.has_running_agents(self._transcript)
+            if (not focused or background or self._dialog is not None or self._turn_active.is_set()
+                    or self._closing or self._internal_turn or self._handoff_active
+                    or (lane is not None and lane.busy) or self._stop.is_set()
+                    or (not own_inbound and self._inbound_processing.is_set())
+                    or not self._inbound_queue.empty()):
+                self.tg.send_message(chat_id, "This topic is busy. Try /model again when idle.")
+                return True
+            try:
+                if clear:
+                    modelsel.clear(self.model_path)
+                else:
+                    modelsel.save(self.model_path, model, effort, self.agent)
+            except (OSError, ValueError):
+                self.tg.send_message(chat_id, "Could not save this topic's model choice.")
+                return True
+            # Claude's SessionStart hook can precede the very first transcript.
+            # Only discard a proven fresh ID, never an older resumable conversation.
+            if (getattr(self, "new_claude_session", False) and lane is not None
+                    and not lane.user_turn_since_reset and self._transcript is None
+                    and self._lane_transcript() is None):
+                self._record_reset()
+            try:
+                restarted = self.restart_session()
+            except Exception:
+                log.exception("could not resume after model selection")
+                restarted = False
+            if not restarted:
+                try:
+                    if previous:
+                        modelsel.save(self.model_path, previous["model"], previous["effort"], self.agent)
+                    else:
+                        modelsel.clear(self.model_path)
+                except (OSError, ValueError):
+                    self.tg.send_message(chat_id, "Could not restore the previous choice. Check /status.")
+                    return True
+                self.tg.send_message(chat_id, "Restart failed — previous model choice restored.")
+                return True
+            label = " / ".join(x for x in desired if x)
+            self.tg.send_message(chat_id, f"✅ Selected {label}. This topic will resume with it.", parse_mode=None)
+            return True
+
     def _elevenlabs_key(self):
         return _BOT_ELEVENLABS_KEYS.get(getattr(self, "bot_name", None),
                                         getattr(self.cfg, "elevenlabs_api_key", ""))
@@ -980,7 +1137,11 @@ class LaneBridge:
             pending_out = len(outbox.pending_chunks()) if outbox is not None else 0
         except Exception: pending_out = None
         transcript_path = getattr(self, "_transcript", None)
+        choice = self._selected_model()
+        selected_text = " / ".join(x for x in choice if x) if any(choice) else "unknown"
+        last_model = self._last_model()
         return "\n".join((f"📟 {agent} bridge",
+            f"• Selected model/effort: {selected_text}", f"• Last used: {last_model or 'unknown'}",
             f"• Session '{self.tmux_session}': {'alive ✓' if alive else 'GONE ✗'}",
             f"• Transcript: {transcript_path.name if transcript_path else 'unproven / unavailable'}",
             f"• Last activity: {self._age_str(self._mtime_age(transcript_path))} ago",
@@ -1046,6 +1207,30 @@ class LaneBridge:
         self._early_warning_armed = True
         reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
         self._session.send_command(reset)
+        self._record_reset()
+
+    def _record_reset(self):
+        marker = self.session_marker
+        session_id = self.session_id
+        if not session_id and marker is not None:
+            try:
+                data = json.loads(marker.read_text("utf-8"))
+                session_id = data.get("session_id") if isinstance(data, dict) else None
+            except (OSError, ValueError):
+                session_id = None
+        if session_id and marker is not None:
+            boundary = marker.with_name(f"{marker.name}.reset")
+            try:
+                boundary.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                        "w", encoding="utf-8", dir=boundary.parent,
+                        prefix=f".{boundary.name}.", delete=False) as temp:
+                    os.chmod(temp.name, 0o600)
+                    temp.write(str(session_id) + "\n")
+                    temp_path = Path(temp.name)
+                os.replace(temp_path, boundary)
+            except OSError:
+                log.warning("could not record reset boundary for lane %s", self.key)
 
     def _start_handoff(self, *, compact_fallback_min: int | None = None) -> bool:
         with self._internal_lock:
@@ -1231,19 +1416,7 @@ class LaneBridge:
         title = self._lane_store.topic_titles().get(self.key) if self._lane_store else None
         if title:
             parts[0] += f' in topic “{self._escape_markdown(title)}”'
-        model = effort = None
-        try:
-            if self.cfg.agent == "claude-code":
-                raw_model = transcript.claude_model(self._transcript) if self._transcript else None
-                match = re.match(r"claude-(opus|sonnet|haiku|fable)-(\d+(?:[-.]\d+)?)(?:[-:].*)?$", raw_model or "", re.I)
-                model = f"{match.group(1).capitalize()} {match.group(2).replace('-', '.')}" if match else None
-                command = getattr(self.cfg, "claude_cmd", ())
-                effort = command[command.index("--effort") + 1] if "--effort" in command else None
-            else:
-                model = transcript.codex_model(self._transcript) if self._transcript else None
-                effort = self._codex_effort()
-        except (AttributeError, OSError, ValueError, IndexError):
-            pass
+        model, effort = self._selected_model()
         if model:
             parts[0] += f" — {self._escape_markdown(model)}"
         if effort:
@@ -1272,18 +1445,6 @@ class LaneBridge:
     @staticmethod
     def _escape_markdown(value):
         return re.sub(r"([\\_*\[\]()~`>#+=|{}!-])", r"\\\1", str(value))
-
-    def _codex_effort(self):
-        try:
-            with open(self._transcript, encoding="utf-8") as stream:
-                for line in reversed(stream.readlines()):
-                    row = json.loads(line)
-                    payload = row.get("payload", {})
-                    if row.get("type") == "turn_context" and payload.get("effort"):
-                        return str(payload["effort"])
-        except (OSError, ValueError, TypeError):
-            pass
-        return None
 
     def _prepend_reply_context(self, msg: dict, text: str) -> str:
         replied_to = msg.get("reply_to_message") or {}
@@ -1793,10 +1954,12 @@ class LaneBridge:
     def handle_dialog_callback(self, cq: dict) -> str | None:
         """A tap on one of the bubble's buttons (already checked to come from an allowed user).
         Returns a short toast for the tap, or None."""
+        if str(cq.get("data", "")).startswith("mdl:"):
+            return self._model_callback(cq)
         with self._dialog_lock():
-            bubble = self._dialog
             message = cq.get("message") or {}
             chat = message.get("chat") or {}
+            bubble = self._dialog
             if (bubble is None or message.get("message_id") != bubble.message_id
                     or chat.get("id") != self.key.chat_id
                     or cq.get("data") not in bubble.tokens):
@@ -2665,10 +2828,14 @@ class LaneBridge:
         return None
 
     def _lane_transcript(self) -> Path | None:
+        boundary_id = transcript.reset_session_id(self.session_marker)
         if self.agent == "claude-code":
             # Delta (b): resolve Claude identity from this lane's marker, then its initial id.
             try:
                 marker = json.loads(self.session_marker.read_text("utf-8")) if self.session_marker else {}
+                if boundary_id and marker.get("session_id") == boundary_id:
+                    self._resolved_session_id = None
+                    return None
                 path = Path(marker["transcript_path"]).expanduser()
                 if path.is_file():
                     self._resolved_session_id = marker.get("session_id")
@@ -2676,7 +2843,7 @@ class LaneBridge:
             except (OSError, ValueError, KeyError, TypeError):
                 pass
             sid = self.session_id
-            if sid and self.lane_cwd is not None:
+            if sid and sid != boundary_id and self.lane_cwd is not None:
                 path = transcript.claude_transcript_path(sid, self.lane_cwd)
                 if path.is_file():
                     self._resolved_session_id = sid
@@ -2685,7 +2852,11 @@ class LaneBridge:
             return None
         if self.agent == "codex" and self.lane_cwd is not None:
             path = transcript.find_codex_rollout(self.codex_sessions_root, self.lane_cwd, 0.0)
-            self._resolved_session_id = transcript.codex_rollout_id(path) if path else None
+            found_id = transcript.codex_rollout_id(path) if path else None
+            if boundary_id and found_id == boundary_id:
+                path = None
+                found_id = None
+            self._resolved_session_id = found_id
             return path
         self._resolved_session_id = None
         return None
@@ -2740,6 +2911,11 @@ class LaneBridge:
                     # Leave the transcript and session identity untouched so the next poll retries
                     # adoption instead of considering this rollout already resolved.
                     return
+        if self.session_marker and self._resolved_session_id:
+            try:
+                self.session_marker.with_name(self.session_marker.name + ".reset").unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not clear previous reset marker for %s", self.key)
         log.info("transcript → %s", newest.name)
         self._transcript = newest
         self.session_id = self._resolved_session_id

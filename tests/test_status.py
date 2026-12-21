@@ -13,9 +13,9 @@ from agent2telegramtopic.status import StatusWriter
 
 TOKEN = "7654321:status-test-token-must-never-leak"
 LANE_KEYS = {"chat", "thread", "title", "agent", "cwd", "tmux_session", "alive", "status", "busy",
-             "last_activity", "last_compact", "ctx_tokens", "ctx_window", "model"}
+             "last_activity", "last_compact", "ctx_tokens", "ctx_window", "model", "selected_model", "selected_effort"}
 TOP_KEYS = {"schema", "bot", "version", "pid", "config", "tmux_tmpdir", "started_at", "updated_at",
-            "heartbeat_seconds", "lanes"}
+            "heartbeat_seconds", "default_model", "default_effort", "lanes"}
 
 
 @pytest.fixture
@@ -67,17 +67,24 @@ def test_writes_valid_schema_1_file_with_every_key(instance, tmp_path):
     assert stat.S_IMODE(writer.path.stat().st_mode) == 0o600
 
 
-def test_snapshot_includes_model_from_lane_transcript(instance, tmp_path):
+def test_snapshot_includes_model_from_lane_transcript(instance, tmp_path, monkeypatch):
     store = LaneStore(":memory:")
     store.upsert(lane())
     cwd = tmp_path / "lanes" / "123" / "7"
-    transcript_path = status_module.transcript.claude_transcript_path("s", cwd)
-    transcript_path.parent.mkdir(parents=True)
+    transcript_path = tmp_path / "claude.jsonl"
+    monkeypatch.setattr(status_module.transcript, "claude_transcript_path", lambda *_: transcript_path)
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path.write_text(json.dumps({"type": "assistant", "message": {
         "model": "claude-opus-4-8"}}) + "\n")
+    marker = lane_state_file("StatusBot", 123, 7, "session")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"transcript_path": str(transcript_path)}))
+    (marker.parent / "model.json").write_text(json.dumps({"model": "sonnet", "effort": "high"}))
     writer = make_writer(instance, tmp_path, store)
     writer.write()
-    assert read(writer)["lanes"][0]["model"] == "claude-opus-4-8"
+    entry = read(writer)["lanes"][0]
+    assert entry["model"] == "claude-opus-4-8"
+    assert (entry["selected_model"], entry["selected_effort"]) == ("sonnet", "high")
 
 
 def test_unknown_values_are_null_not_missing(instance, tmp_path):

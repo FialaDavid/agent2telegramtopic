@@ -223,6 +223,14 @@ class SubagentWatcher:
             return False
         return a.end_turn or now - a.mtime >= self.finish_grace
 
+    @classmethod
+    def has_running_agents(cls, transcript: Path) -> bool:
+        """Check before a restart, even if progress messages are disabled."""
+        watcher = cls(None, None, transcript=lambda: transcript, state_path=None,
+                      active_window=STALE_AFTER)
+        watcher.scan()
+        return bool(watcher._agents)
+
     def scan(self) -> None:
         """Refresh the set of running sub-agents from disk."""
         d = self._dir()

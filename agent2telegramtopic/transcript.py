@@ -5,6 +5,16 @@ from pathlib import Path
 from typing import Any
 
 
+def reset_session_id(marker: Path | None) -> str | None:
+    """A reset must not resume the old session before a new transcript appears."""
+    if marker is not None:
+        try:
+            return marker.with_name(marker.name + ".reset").read_text("utf-8").strip() or None
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 def claude_transcript_path(
     session_id: str,
     cwd: str | Path,
@@ -98,7 +108,12 @@ def codex_model(path: str | Path) -> str | None:
         if not isinstance(entry, dict):
             continue
         payload = entry.get("payload")
-        model = payload.get("model") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        if entry.get("type") != "turn_context" and not (
+                entry.get("type") == "event_msg" and payload.get("type") == "turn_context"):
+            continue
+        model = payload.get("model")
         if isinstance(model, str) and model:
             result = model
     return result

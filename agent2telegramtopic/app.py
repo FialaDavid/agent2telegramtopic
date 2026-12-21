@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from agent2telegramtopic import archive, redaction
+from agent2telegramtopic import archive, modelsel, redaction, transcript
 from agent2telegramtopic import lane as lane_module
 from agent2telegramtopic.config import (CONFIG_ENV, Config, app_dir, bot_token, build_config, config_file, hooks_settings_file,
                                  is_default_instance, lane_path, lane_state_file, load_config,
@@ -105,6 +105,8 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
         except (OSError, ValueError, AttributeError):
             marker = {}
             known_session_id = ""
+        if known_session_id and known_session_id == transcript.reset_session_id(marker_path):
+            known_session_id = ""
         # Delta (9.8): Codex resumes only an identity recorded in this lane's marker.
         session_id = (known_session_id or str(uuid.uuid4())) if config.agent_kind == "claude-code" else known_session_id
         # Delta (10b): a bridge always has a durable slot record before its worker
@@ -168,15 +170,30 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
             on_parked=park_timed_out_lane,
             config=config,
         )
+        bridge.new_claude_session = config.agent_kind == "claude-code" and not resume
+        bridge.master_choice = lambda: modelsel.resolve_default(base_cmd, config.agent_kind)
         def session_alive():
             if shutil.which("tmux") is None:
                 return False
             return subprocess.run(["tmux", "has-session", "-t", tmux_name],
                                   capture_output=True).returncode == 0
         def activate_session():
-            bridge._session = TmuxSession(_lane_command(argv), cwd=cwd,
+            # Reattaching to a live TUI does not apply the new launch arguments.
+            master = bridge.master_choice()
+            selected = modelsel.selected(bridge.model_path, master, config.agent_kind)
+            command = modelsel.apply_to_argv(argv, config.agent_kind, *selected)
+            bridge._session = TmuxSession(_lane_command(command), cwd=cwd,
                 name=tmux_name, origin_prefix="[TG] ", signal_file=signal_file,
                 expected_agent_commands=_expected_agent_commands(config))
+            active = state / "launched_default.json"
+            bridge.model_default = master
+            if getattr(bridge._session, "created", False) is True:
+                try:
+                    modelsel.save(active, *master, config.agent_kind)
+                except OSError:
+                    log.warning("Could not record launch default for %s", key)
+            else:
+                bridge.model_default = modelsel.selected(active, master, config.agent_kind)
         bridge._session_alive = session_alive
         bridge._activate_session = activate_session
         def close_lane(close_key, fresh=False):

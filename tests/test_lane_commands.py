@@ -90,7 +90,7 @@ def test_startup_registers_all_supported_topic_commands(monkeypatch, tmp_path):
 
     assert app_module.main([]) == 0
     assert [item["command"] for item in registered] == [
-        "start", "help", "status", "usage", "new", "renew", "handoff", "rename", "setkey", "voice", "id", "close"]
+        "start", "help", "status", "usage", "model", "new", "renew", "handoff", "rename", "setkey", "voice", "id", "close"]
     assert all(item.get("description") for item in registered)
 
 
@@ -320,10 +320,11 @@ def test_real_telegram_turn_sets_flag_and_passed_through_clear_resets_it(tmp_pat
     lane._stop.set()
 
 
-def test_new_message_includes_title_model_effort_and_usage(monkeypatch, tmp_path):
+def test_new_message_includes_title_selected_model_effort_and_usage(monkeypatch, tmp_path):
     lane, tg = make_lane(tmp_path)
     lane._lane_store = SimpleNamespace(topic_titles=lambda: {lane.key: 'Boiler *urgent*'})
     lane.cfg.claude_cmd = ("claude", "--model", "claude-opus-5-5", "--effort", "medium")
+    lane.model_default = ("claude-opus-5-5", "medium")
     lane._transcript = tmp_path / "transcript.jsonl"
     monkeypatch.setattr(lane_module.transcript, "claude_model", lambda _path: "claude-opus-5-5")
     now = 1800000000.0
@@ -332,36 +333,40 @@ def test_new_message_includes_title_model_effort_and_usage(monkeypatch, tmp_path
                         (now, [("5-hour", 84, now + 2 * 3600 + 35 * 60),
                                ("7-day", 63, now + 2 * 86400 + 21 * 3600)]))
     text = lane._new_conversation_message()
-    assert text.startswith("🧹 New conversation in topic “Boiler \\*urgent\\*” — Opus 5.5 · medium\n")
+    assert text.startswith("🧹 New conversation in topic “Boiler \\*urgent\\*” — claude\\-opus\\-5\\-5 · medium\n")
     expected_session_time = datetime.fromtimestamp(now + 2 * 3600 + 35 * 60)
     expected_weekly_time = datetime.fromtimestamp(now + 2 * 86400 + 21 * 3600)
     session_stamp = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[expected_session_time.weekday()] + expected_session_time.strftime(" %H:%M")
     weekly_stamp = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[expected_weekly_time.weekday()] + expected_weekly_time.strftime(" %H:%M")
-    assert text == (f"🧹 New conversation in topic “Boiler \\*urgent\\*” — Opus 5.5 · medium\n"
+    assert text == (f"🧹 New conversation in topic “Boiler \\*urgent\\*” — claude\\-opus\\-5\\-5 · medium\n"
                     f"🔴 Session 84% · resets in 2h 35m · {session_stamp}\n"
                     f"🟠 Weekly 63% · resets in 2d 21h · {weekly_stamp}")
 
 
-@pytest.mark.parametrize("model,expected", [("claude-sonnet-4-5-extra", "Sonnet 4.5"),
-                                               ("claude-fable-2", "Fable 2")])
-def test_claude_model_name_mapping(monkeypatch, tmp_path, model, expected):
+@pytest.mark.parametrize("model,expected", [("claude-sonnet-4-5-extra", "claude-sonnet-4-5-extra"),
+                                               ("claude-fable-2", "claude-fable-2")])
+def test_new_reports_selected_claude_model_not_old_transcript(monkeypatch, tmp_path, model, expected):
     lane, _ = make_lane(tmp_path)
     lane.cfg.claude_cmd = ()
     lane._transcript = tmp_path / "transcript.jsonl"
-    monkeypatch.setattr(lane_module.transcript, "claude_model", lambda _path: model)
+    monkeypatch.setattr(lane_module.transcript, "claude_model", lambda _path: "claude-opus-old")
     monkeypatch.setattr(lane_module.usage, "read_claude_limits", lambda _path: None)
-    assert f"— {expected}" in lane._new_conversation_message()
+    lane.model_default = (model, "high")
+    escaped_expected = expected.replace("-", "\\-")
+    assert f"— {escaped_expected} · high" in lane._new_conversation_message()
+    assert "claude-opus-old" not in lane._new_conversation_message()
 
 
-def test_codex_new_message_reads_effort_from_rollout_turn_context(monkeypatch, tmp_path):
+def test_codex_new_message_reports_selected_choice_not_old_rollout_model(monkeypatch, tmp_path):
     lane, _ = make_lane(tmp_path)
     lane.cfg.agent = "codex"
     lane._lane_store = SimpleNamespace(topic_titles=lambda: {})
     rollout = tmp_path / "rollout.jsonl"
-    rollout.write_text('{"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"medium"}}\n', "utf-8")
+    rollout.write_text('{"type":"turn_context","payload":{"model":"gpt-6-luna"}}\n', "utf-8")
     lane._transcript = rollout
     monkeypatch.setattr(lane_module.usage, "read_codex_limits", lambda *_args: None)
-    assert lane._new_conversation_message() == "🧹 New conversation — gpt\\-6\\-luna · medium"
+    lane.model_default = ("gpt-5", "high")
+    assert lane._new_conversation_message() == "🧹 New conversation — gpt\\-5 · high"
 
 
 @pytest.mark.parametrize("used,dot", [(49, "🟢"), (50, "🟠"), (80, "🔴")])

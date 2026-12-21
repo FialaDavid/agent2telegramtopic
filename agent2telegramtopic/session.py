@@ -326,7 +326,8 @@ class TmuxSession:
         self._signal = signal_file
         self._expected_agent_commands = tuple(expected_agent_commands or (agent_argv[:1] if agent_argv else ()))
         cwd.mkdir(parents=True, exist_ok=True)
-        if not self._exists():
+        self.created = not self._exists()
+        if self.created:
             if not agent_argv:
                 # Attach mode: we only drive an existing session, never create one.
                 raise SessionError(f"tmux session '{self.name}' does not exist (attach mode).")

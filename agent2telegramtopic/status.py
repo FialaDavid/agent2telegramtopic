@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from . import __version__, transcript
+from . import modelsel
 from .config import lane_path, lane_state_file
 from .routing import LaneKey
 from .tmux import session_name
@@ -88,6 +89,9 @@ class StatusWriter:
             if self.config.agent_kind == "claude-code" else {})
         alive = self._sessions()
         lanes = []
+        provider = self.config.agent_kind
+        base_cmd = self.config.claude_cmd if provider == "claude-code" else self.config.codex_cmd
+        default_model, default_effort = modelsel.resolve_default(base_cmd, provider)
         for lane in self.lane_store.list_all():
             key = LaneKey(lane.chat_id, lane.thread_id)
             transcript_path = None
@@ -105,14 +109,19 @@ class StatusWriter:
                         lane.session_id, lane_path(self.root, lane.chat_id, lane.thread_id))
                     transcript_path = candidate if candidate.is_file() else None
             elif lane.agent == "codex" and lane.session_id:
-                transcript_path = transcript.codex_rollout_path(
-                    Path("~/.codex/sessions").expanduser(), lane.session_id)
+                codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+                transcript_path = transcript.codex_rollout_path(codex_home / "sessions", lane.session_id)
             model = None
             if transcript_path is not None:
                 model = (transcript.codex_model(transcript_path) if lane.agent == "codex"
                          else transcript.claude_model(transcript_path))
             tmux_session = session_name(self.config.agent_kind, f"topic {lane.thread_id}",
                                         lane.thread_id, lane.chat_id)
+            override_path = lane_state_file(self.config.bot_name, lane.chat_id, lane.thread_id, "session").parent / "model.json"
+            inherited = (default_model, default_effort)
+            if tmux_session in alive:
+                inherited = modelsel.selected(override_path.with_name("launched_default.json"), inherited, lane.agent)
+            selected_model, selected_effort = modelsel.selected(override_path, inherited, lane.agent)
             lanes.append({
                 "chat": lane.chat_id,
                 "thread": lane.thread_id,
@@ -127,6 +136,8 @@ class StatusWriter:
                 "last_compact": self._last_compact(lane),
                 "ctx_tokens": lane.ctx_tokens,
                 "model": model,
+                "selected_model": selected_model,
+                "selected_effort": selected_effort,
                 "ctx_window": ctx_windows.get(str(lane_path(
                     self.root, lane.chat_id, lane.thread_id).resolve())),
             })
@@ -140,6 +151,8 @@ class StatusWriter:
             "started_at": self._started_at,
             "updated_at": int(self._clock()),
             "heartbeat_seconds": self.heartbeat_seconds,
+            "default_model": default_model,
+            "default_effort": default_effort,
             "lanes": lanes,
         }
 
