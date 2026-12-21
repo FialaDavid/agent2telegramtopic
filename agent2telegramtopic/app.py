@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from agent2telegramtopic import archive, modelsel, redaction, transcript
+from agent2telegramtopic import archive, master_model, modelsel, redaction, transcript
 from agent2telegramtopic import lane as lane_module
 from agent2telegramtopic.config import (CONFIG_ENV, Config, app_dir, bot_token, build_config, config_file, hooks_settings_file,
                                  is_default_instance, lane_path, lane_state_file, load_config,
@@ -171,7 +171,12 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
             config=config,
         )
         bridge.new_claude_session = config.agent_kind == "claude-code" and not resume
-        bridge.master_choice = lambda: modelsel.resolve_default(base_cmd, config.agent_kind)
+        bridge.master_choice = lambda: master_model.get(config)
+        if config.allowed_users == {key.chat_id}:
+            bridge.master_options = lambda: master_model.options(config)
+            bridge.set_master_choice = lambda model, effort, expected: master_model.set_choice(
+                config, model, effort, expected)
+
         def session_alive():
             if shutil.which("tmux") is None:
                 return False
@@ -180,20 +185,22 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
         def activate_session():
             # Reattaching to a live TUI does not apply the new launch arguments.
             master = bridge.master_choice()
-            selected = modelsel.selected(bridge.model_path, master, config.agent_kind)
+            active = state / "launched_default.json"
+            override = master_model.path_for(config.bot_name).exists()
+            inherited = modelsel.launched(active, master, config.agent_kind) if override else master
+            selected = modelsel.selected(bridge.model_path, inherited, config.agent_kind)
             command = modelsel.apply_to_argv(argv, config.agent_kind, *selected)
             bridge._session = TmuxSession(_lane_command(command), cwd=cwd,
                 name=tmux_name, origin_prefix="[TG] ", signal_file=signal_file,
                 expected_agent_commands=_expected_agent_commands(config))
-            active = state / "launched_default.json"
-            bridge.model_default = master
+            bridge.model_default = inherited
             if getattr(bridge._session, "created", False) is True:
                 try:
-                    modelsel.save(active, *master, config.agent_kind)
+                    modelsel.save(active, *inherited, config.agent_kind)
                 except OSError:
                     log.warning("Could not record launch default for %s", key)
             else:
-                bridge.model_default = modelsel.selected(active, master, config.agent_kind)
+                bridge.model_default = modelsel.launched(active, master, config.agent_kind)
         bridge._session_alive = session_alive
         bridge._activate_session = activate_session
         def close_lane(close_key, fresh=False):

@@ -15,7 +15,7 @@ TOKEN = "7654321:status-test-token-must-never-leak"
 LANE_KEYS = {"chat", "thread", "title", "agent", "cwd", "tmux_session", "alive", "status", "busy",
              "last_activity", "last_compact", "ctx_tokens", "ctx_window", "model", "selected_model", "selected_effort"}
 TOP_KEYS = {"schema", "bot", "version", "pid", "config", "tmux_tmpdir", "started_at", "updated_at",
-            "heartbeat_seconds", "default_model", "default_effort", "lanes"}
+            "heartbeat_seconds", "default_model", "default_effort", "model_options", "lanes"}
 
 
 @pytest.fixture

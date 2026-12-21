@@ -345,6 +345,7 @@ class LaneBridge:
         self.model_path = self._sent_path.parent / "model.json"
         self.model_default = (None, None)
         self.master_choice = lambda: self.model_default
+        self.master_options = self.set_master_choice = None
         self._model_menu = None
         self._queue_root = Path(queue_root)
         self._voice_state_path = self._sent_path.parent / "voice_mode"
@@ -879,7 +880,8 @@ class LaneBridge:
                 f"🎤 Voice transcription: {voice}.\n\n"
                 "Commands: /help · /status · /usage · /model · /effort · /new · /renew · /handoff · /id · /setkey · /voice · /close")
             return True
-        if cmd in ("model", "effort") and self.agent in ("codex", "claude-code") and self.model_default[0]:
+        if (cmd in ("model", "effort") and self.agent in ("codex", "claude-code")
+                and (self.model_default[0] or (cmd == "model" and arg.lower() == "default" and self.set_master_choice))):
             return self._topic_model_command(cmd, arg, chat_id)
         if cmd == "id":
             self.tg.send_message(chat_id, f"Your Telegram id: `{chat_id}`")
@@ -970,6 +972,8 @@ class LaneBridge:
         with self._internal_lock:
             self._expire_model_menu()
             if cmd == "model" and arg.lower() == "default":
+                if self.set_master_choice:
+                    return self._show_master_menu()
                 return self._topic_model_apply(chat_id, None, None, clear=True, own_inbound=True)
             model, effort = self._selected_model()
             models = modelsel.catalog(self.agent, self.model_default[0])
@@ -1008,11 +1012,27 @@ class LaneBridge:
             selection = " / ".join(x for x in (current, effort) if x)
             text = f"Choose a model\nSelected: {selection}\nLast used: {self._last_model() or 'unknown'}"
             options = [("✓ " + m if m == current else m, "model", m) for m in models]
-            options.append(("Reset to master", "default", None))
+            options.append(("Reset this topic to Master", "default", None))
+            if self.set_master_choice:
+                options.append(("Master for new topics", "master_open", None))
         else:
             text = f"Choose reasoning effort for {target}"
             options = [("✓ " + e if (target, e) == (current, effort) else e, "effort", e)
                        for e in models.get(target, ())]
+        return self._show_model_options(text, options, target)
+
+    def _show_master_menu(self):
+        expected = self.master_choice()
+        current = " / ".join(x for x in expected if x) or "Agent default"
+        models = self.master_options()
+        text = f"Master for new topics\nCurrent default: {current}\nChoose a model."
+        if not models:
+            text = f"Master for new topics\nCurrent default: {current}\nModel catalog unavailable."
+        options = [("✓ " + m if m == expected[0] else m, "master_model", m) for m in models]
+        options.append(("Reset this topic to Master", "default", None))
+        return self._show_model_options(text, options, expected)
+
+    def _show_model_options(self, text, options, target):
         options.append(("Cancel", "cancel", None))
         tokens, rows = {}, []
         for label, kind, value in options:
@@ -1031,15 +1051,24 @@ class LaneBridge:
             msg = cq.get("message") or {}
             if (not self._model_menu or msg.get("message_id") != self._model_menu[0]
                     or (msg.get("chat") or {}).get("id") != self.key.chat_id
-                    or cq["data"] not in self._model_menu[1]):
+                    or cq.get("data") not in self._model_menu[1]):
                 return "Tahle volba už neplatí."
             kind, target, value = self._model_menu[1][cq["data"]]
+            if kind.startswith("master_") and (
+                    not self.set_master_choice or (msg.get("chat") or {}).get("type") != "private"
+                    or (cq.get("from") or {}).get("id") != self.key.chat_id):
+                return "Tahle volba už neplatí."
             self._expire_model_menu("Volba uzavřena.")
             if kind == "cancel":
                 return "Zrušeno."
             if kind == "default":
                 self._topic_model_apply(self.key.chat_id, None, None, clear=True)
                 return None
+            if kind == "master_open":
+                self._show_master_menu()
+                return None
+            if kind.startswith("master_"):
+                return self._master_callback(kind, target, value)
             models = modelsel.catalog(self.agent, self.model_default[0])
             if kind == "model" and value in models:
                 self._show_model_menu(models, value)
@@ -1048,6 +1077,29 @@ class LaneBridge:
             else:
                 return "Tahle volba už neplatí."
             return None
+
+    def _master_callback(self, kind, expected, value):
+        models = self.master_options()
+        if kind == "master_model" and value in models:
+            options = [("✓ " + e if e == expected[1] else e, "master_effort", (value, e))
+                       for e in models[value]]
+            self._show_model_options(f"Choose effort for new topics using {value}", options, expected)
+        elif kind in ("master_effort", "master_confirm") and value[1] in models.get(value[0], ()):
+            model, effort = value
+            if kind == "master_effort":
+                old = " / ".join(x for x in expected if x) or "Agent default"
+                text = f"New topics only\n{old} → {model} / {effort}\nExisting topics stay unchanged."
+                self._show_model_options(text, [("Confirm", "master_confirm", value)], expected)
+            else:
+                try:
+                    self.set_master_choice(model, effort, expected)
+                except (ValueError, OSError):
+                    return "Master choice changed or could not be saved. Reopen /model default."
+                self.tg.send_message(self.key.chat_id,
+                                     f"Master for new topics set to {model} / {effort}. Current topic unchanged.")
+        else:
+            return "Tahle volba už neplatí."
+        return None
 
     def _topic_model_apply(self, chat_id, model, effort, clear=False, own_inbound=False):
         with self._internal_lock:
@@ -1073,12 +1125,33 @@ class LaneBridge:
                     or not self._inbound_queue.empty()):
                 self.tg.send_message(chat_id, "This topic is busy. Try /model again when idle.")
                 return True
+            active = self.model_path.with_name("launched_default.json")
+            old_default = modelsel.load(active, self.agent, snapshot=True) if clear else None
+
+            def restore():
+                if clear:
+                    if old_default:
+                        modelsel.save(active, old_default["model"], old_default["effort"], self.agent)
+                    else:
+                        modelsel.clear(active)
+                if previous:
+                    modelsel.save(self.model_path, previous["model"], previous["effort"], self.agent)
+                else:
+                    modelsel.clear(self.model_path)
+
             try:
                 if clear:
+                    modelsel.save(active, *desired, self.agent)
                     modelsel.clear(self.model_path)
                 else:
                     modelsel.save(self.model_path, model, effort, self.agent)
             except (OSError, ValueError):
+                if clear:
+                    try:
+                        restore()
+                    except (OSError, ValueError):
+                        self.tg.send_message(chat_id, "Could not restore the previous choice. Check /status.")
+                        return True
                 self.tg.send_message(chat_id, "Could not save this topic's model choice.")
                 return True
             # Claude's SessionStart hook can precede the very first transcript.
@@ -1094,10 +1167,7 @@ class LaneBridge:
                 restarted = False
             if not restarted:
                 try:
-                    if previous:
-                        modelsel.save(self.model_path, previous["model"], previous["effort"], self.agent)
-                    else:
-                        modelsel.clear(self.model_path)
+                    restore()
                 except (OSError, ValueError):
                     self.tg.send_message(chat_id, "Could not restore the previous choice. Check /status.")
                     return True

@@ -218,3 +218,29 @@ def test_unfinished_claude_subagent_blocks_switch_after_progress_poll(tmp_path):
                   '"content":[{"type":"text","text":"Done"}]}}\n')
     lane._handle_command("/model sonnet high", 44)
     assert modelsel.load(lane.model_path, "claude-code") == {"model": "sonnet", "effort": "high"}
+
+
+def test_owner_scopes_reset_uses_idle_guard_and_rolls_back_both_files(tmp_path):
+    lane, tg = make(tmp_path, "claude-code", ("claude-opus-5-5", "medium"))
+    lane.master_choice = lambda: ("claude-opus-5-6", "high")
+    lane.master_options = lambda: modelsel.catalog(lane.agent, lane.master_choice()[0])
+    lane.set_master_choice = lambda *_: None
+    active = tmp_path / "launched_default.json"
+    modelsel.save(active, *lane.model_default, lane.agent)
+    modelsel.save(lane.model_path, "sonnet", "high", lane.agent)
+    lane._handle_command("/model", 44)
+    assert "Selected: sonnet / high" in tg.sent[-1][0]
+    lane._handle_command("/model default", 44)
+    assert "Current default: claude-opus-5-6 / high" in tg.sent[-1][0]
+    lane._turn_active.set()
+    click(lane, tg, lane._model_menu[0], -2)
+    assert "busy" in tg.sent[-1]
+    lane._turn_active.clear()
+    lane.restart_session = lambda: False
+    lane._topic_model_apply(44, None, None, clear=True)
+    assert modelsel.load(active, lane.agent)["model"] == "claude-opus-5-5"
+    assert lane._selected_model() == ("sonnet", "high")
+    lane.restart_session = lambda: True
+    lane._topic_model_apply(44, None, None, clear=True)
+    assert not lane.model_path.exists()
+    assert modelsel.load(active, lane.agent)["model"] == "claude-opus-5-6"

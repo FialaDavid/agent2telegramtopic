@@ -9,6 +9,7 @@ Every command that works on an install accepts --config PATH (default ~/.agent2t
 env AGENT2TELEGRAMTOPIC_CONFIG is the fallback) to select one of several bots run side by side.
 
 commands:
+  model-default set a bot's parent model and effort
   setup       interactive setup wizard (bot token, Telegram checks, background service)
   run         run the bridge in the foreground (what the background service does)
   uninstall   stop the service and remove config, state and the installed launcher
@@ -29,7 +30,7 @@ def main(argv=None) -> int:
         sys.stderr.write(f"{exc}\n")
         return 2
     command = argv.pop(0) if argv and (not argv[0].startswith("-") or argv[0] in ("-h", "--help")) else "run"
-    if command not in ("run", "setup", "uninstall", "topic-edit", "statusline", "close", "send", "notify", "restart"):
+    if command not in ("run", "setup", "uninstall", "topic-edit", "statusline", "close", "send", "notify", "restart", "model-default"):
         sys.stderr.write(USAGE)
         return 0 if command in ("-h", "--help") else 2
     if command == "setup":
@@ -56,6 +57,9 @@ def main(argv=None) -> int:
     if command == "statusline":
         from agent2telegramtopic import statusline
         return statusline.main(argv)
+    if command == "model-default":
+        from agent2telegramtopic import master_model
+        return master_model.cli(argv)
     from agent2telegramtopic import app
     return app.main(argv)
 

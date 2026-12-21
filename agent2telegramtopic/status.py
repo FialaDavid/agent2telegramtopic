@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from . import __version__, transcript
-from . import modelsel
+from . import master_model, modelsel
 from .config import lane_path, lane_state_file
 from .routing import LaneKey
 from .tmux import session_name
@@ -90,8 +90,8 @@ class StatusWriter:
         alive = self._sessions()
         lanes = []
         provider = self.config.agent_kind
-        base_cmd = self.config.claude_cmd if provider == "claude-code" else self.config.codex_cmd
-        default_model, default_effort = modelsel.resolve_default(base_cmd, provider)
+        default_model, default_effort = master_model.get(self.config)
+        pinned = master_model.path_for(self.config.bot_name).exists()
         for lane in self.lane_store.list_all():
             key = LaneKey(lane.chat_id, lane.thread_id)
             transcript_path = None
@@ -119,8 +119,8 @@ class StatusWriter:
                                         lane.thread_id, lane.chat_id)
             override_path = lane_state_file(self.config.bot_name, lane.chat_id, lane.thread_id, "session").parent / "model.json"
             inherited = (default_model, default_effort)
-            if tmux_session in alive:
-                inherited = modelsel.selected(override_path.with_name("launched_default.json"), inherited, lane.agent)
+            if pinned or tmux_session in alive:
+                inherited = modelsel.launched(override_path.with_name("launched_default.json"), inherited, lane.agent)
             selected_model, selected_effort = modelsel.selected(override_path, inherited, lane.agent)
             lanes.append({
                 "chat": lane.chat_id,
@@ -141,7 +141,7 @@ class StatusWriter:
                 "ctx_window": ctx_windows.get(str(lane_path(
                     self.root, lane.chat_id, lane.thread_id).resolve())),
             })
-        return {
+        result = {
             "schema": SCHEMA,
             "bot": self.config.bot_name,
             "version": __version__,
@@ -155,6 +155,9 @@ class StatusWriter:
             "default_effort": default_effort,
             "lanes": lanes,
         }
+        if len(self.config.allowed_users) == 1:
+            result["model_options"] = master_model.options(self.config)
+        return result
 
     def write(self) -> None:
         """Atomically replace the file; a failure is logged, never raised."""

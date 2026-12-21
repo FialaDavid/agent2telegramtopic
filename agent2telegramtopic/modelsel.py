@@ -117,7 +117,7 @@ def resolve_default(argv, provider, env=None, home=None):
     return _valid(model, effort, provider)
 
 
-def load(path, provider):
+def load(path, provider, *, snapshot=False):
     try:
         data = json.loads(Path(path).read_text("utf-8"))
         if not isinstance(data, dict):
@@ -126,7 +126,10 @@ def load(path, provider):
         model, effort = _valid(raw_model, raw_effort, provider)
         if (raw_model is not None and model is None) or (raw_effort is not None and effort is None):
             return None
-        return {"model": model, "effort": effort} if model or effort else None
+        # A recorded launch with no explicit flags means "use the client default".
+        if model or effort or (snapshot and "model" in data and "effort" in data):
+            return {"model": model, "effort": effort}
+        return None
     except (OSError, ValueError, TypeError):
         return None
 
@@ -155,6 +158,12 @@ def save(path, model, effort, provider):
 
 def clear(path):
     Path(path).unlink(missing_ok=True)
+
+
+def launched(path, default, provider):
+    """Keep the original launch pair intact, including an unspecified model or effort."""
+    pair = load(path, provider, snapshot=True)
+    return (pair["model"], pair["effort"]) if pair else default
 
 
 def selected(path, default, provider):
@@ -211,8 +220,9 @@ def apply_to_argv(argv, provider, model, effort):
 def catalog(provider, default_model):
     """Available model IDs and their supported efforts for the local picker."""
     if provider == "claude-code":
-        return dict.fromkeys((default_model, "opus", "sonnet", "haiku", "fable"),
-                             ("low", "medium", "high", "xhigh", "max"))
+        models = (default_model, "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5",
+                  "opus", "sonnet", "haiku", "fable")
+        return dict.fromkeys(filter(None, models), ("low", "medium", "high", "xhigh", "max"))
     root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
         data = json.loads((root / "models_cache.json").read_text("utf-8"))

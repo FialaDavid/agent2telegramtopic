@@ -82,7 +82,7 @@ when no message is waiting; streaming and unrecognised screens are ignored.
 | `/start`, `/help` | short intro |
 | `/status` | session, queue and voice status of this topic |
 | `/usage` | rate-limit usage of the agent (5-hour / 7-day windows, when they reset) |
-| `/model` | choose this topic's model and reasoning effort; `/model default` resets to the configured default |
+| `/model` | choose this topic's model and reasoning effort; `/model default` opens the parent menu when available |
 | `/new` | start a fresh conversation in this topic (`/clear` for Claude Code, `/new` for Codex) |
 | `/renew` | archive this conversation with a summary and start a fresh one |
 | `/handoff` | write `HANDOFF.md`, archive it and start a fresh conversation; the next message tells the agent to read `HANDOFF.md` first |
@@ -94,6 +94,10 @@ when no message is waiting; streaming and unrecognised screens are ignored.
 | `/close` | Archive this topic (summary saved; writing again resumes) |
 
 Other `/commands` are passed through to the agent. `/model` and `/effort` are managed locally for configured Codex and Claude Code topics.
+
+Use `/model` to change the current topic. Each new topic starts with the Master default and keeps that choice when resumed. `/model default` opens the parent menu for the sole private owner when available. Choose model and effort, then confirm. The menu also provides **Reset this topic to Master**. Without parent controls, `/model default` directly resets the current topic as before.
+
+The parent choice can also be updated with `python -m agent2telegramtopic model-default --config FILE --model ID --effort E --expected-model OLD --expected-effort OLD_E`. Use an empty string for an absent expected model or effort. The command exits 0 on success and nonzero when the expected choice is stale or the new choice is invalid. Telegram offers the parent menu only in a private chat with the sole user allowed by the bridge.
 
 To hand a message to a topic's agent from a local automation, run
 `agent2telegramtopic send --thread ID [--chat ID] (--text TEXT | --text-file PATH)`.
