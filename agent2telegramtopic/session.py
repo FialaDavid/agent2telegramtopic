@@ -46,10 +46,11 @@ UNCONFIRMED_SUBMIT = "message not submitted"
 BLOCKED_BY_OVERLAY = "interactive overlay blocks the input"
 DIALOG_KEYS = frozenset({"Up", "Down", "Enter", "Escape", *"123456789"})
 HOLDS, CLEAR, UNKNOWN = "holds", "clear", "unknown"
-_PROMPT_RE = re.compile(r"^[❯›>]\s?")
+_PROMPT_MARKERS = r"[❯›>»]"
+_PROMPT_RE = re.compile(rf"^{_PROMPT_MARKERS}\s?")
 # "❯ 1. Yes, I trust this folder" — the highlighted row of a selection dialog carries the SAME
 # marker as the composer prompt, so a prompt marker alone never proves this is a text input.
-_MENU_ITEM_RE = re.compile(r"^[❯›>]\s*\d+[.)]\s")
+_MENU_ITEM_RE = re.compile(rf"^{_PROMPT_MARKERS}\s*\d+[.)]\s")
 # A TUI that collapses a long paste into a chip shows only a count, never the text — so the
 # substring probe below can never find the message that was just typed, and the bridge would
 # report "not submitted" for every long message. Codex 0.147.0 renders "[Pasted Content 1288
@@ -100,6 +101,11 @@ def _is_prompt_line(line: str) -> bool:
 
 def _is_menu_item(line: str) -> bool:
     return bool(_MENU_ITEM_RE.match(_strip_borders(line)))
+
+
+def _is_separator(line: str) -> bool:
+    return bool(_SEP_RE.fullmatch(_strip_borders(line).strip("╭╮╰╯┌┐└┘┏┓┗┛")))
+
 
 def _norm(text: str) -> str:
     visible = "".join(ch for ch in (text or "") if unicodedata.category(ch) != "Cf")
@@ -599,7 +605,8 @@ class TmuxSession:
           * the cursor sits on (or, for a wrapped message, below) a line carrying the agent's
             prompt marker;
           * that line is not the highlighted row of a numbered selection dialog, which uses the
-            very same marker.
+            very same marker;
+          * for Codex's » editor, the cursor is reported visible inside the bordered input block.
         Anything else is None, meaning "no composer here" — never "an empty composer". The old
         parser took the last two box-drawing lines in the pane, which is why a modal's own border
         read as an empty composer.
@@ -614,11 +621,33 @@ class TmuxSession:
             row = max((i for i, ln in enumerate(lines) if _is_prompt_line(ln)), default=-1)
         if row < 0 or row >= len(lines):
             return None
-        first_row = 0 if reach is None else max(0, row - reach + 1)
-        start = next((i for i in range(row, first_row - 1, -1)
-                      if _is_prompt_line(lines[i])), None)
-        if start is None or _is_menu_item(lines[start]):
+        # A prompt above a rule belongs to a different block, even after typing when reach
+        # is unlimited. Never use history or a different dialog as evidence of input focus.
+        boundary = next((i for i in range(row, -1, -1) if _is_separator(lines[i])), -1)
+        if boundary == row:
             return None
+        first_row = boundary + 1
+        if boundary >= 0 and lines[first_row].startswith("»"):
+            # Wrapped editor text may itself contain prompt-like characters.
+            start = first_row
+        else:
+            start = next((i for i in range(row, first_row - 1, -1)
+                          if _is_prompt_line(lines[i])), None)
+        if start is None or (reach is not None and row - start >= reach) or _is_menu_item(lines[start]):
+            return None
+        if _strip_borders(lines[start]).startswith("»"):
+            # Unlike the older bare prompts, » is also ordinary quotation punctuation. Require
+            # the observed Codex layout: a prompt between matching box-drawing rules,
+            # indented continuation rows and a real visible cursor within them.
+            if (view.cursor_visible is not True or view.cursor_row < 0 or boundary < 0
+                    or start != first_row or not lines[start].startswith("»")):
+                return None
+            end = next((i for i in range(row + 1, len(lines)) if _is_separator(lines[i])), None)
+            rule = lines[boundary].rstrip()
+            if end is None or rule.strip("─") or lines[end].rstrip() != rule:
+                return None
+            if any(ln.strip() and not ln.startswith("  ") for ln in lines[start + 1:end]):
+                return None
         body = [_PROMPT_RE.sub("", _strip_borders(lines[start]), count=1)]
         body += [_strip_borders(ln) for ln in lines[start + 1:row + 1]]
         return " ".join(s for s in body if s).strip()

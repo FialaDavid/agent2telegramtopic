@@ -222,6 +222,101 @@ class ComposerRecognition(unittest.TestCase):
             UNKNOWN)
 
 
+class BorderedCodexComposer(unittest.TestCase):
+    RULE = "─" * 220
+    HISTORY = "output\n" * 20 + "› earlier message\n" + "output\n" * 24
+
+    def pane(self, rows, *, visible=True, cursor=None):
+        text = self.HISTORY + self.RULE + "\n" + "\n".join(rows) + "\n" + self.RULE + "\n"
+        return PaneView(text, 46 + len(rows) - 1 if cursor is None else cursor, visible)
+
+    def test_literal_placeholder_has_focus_and_is_clear(self):
+        for placeholder in ("Ask Codex to do anything", "Type a message", ""):
+            with self.subTest(placeholder=placeholder):
+                view = self.pane([f"» {placeholder}"])
+                with _Harness(view):
+                    self.assertTrue(_session().dialog_snapshot()[1])
+                self.assertEqual(_session()._composer_state(MESSAGE, view), CLEAR)
+
+    def test_message_is_typed_and_submitted(self):
+        empty = self.pane(["» Ask Codex to do anything"])
+        held = self.pane([f"» {MESSAGE}"])
+        with _Harness(empty, on_keys={"type": held, "Enter": empty}) as tmux:
+            _session()._type_and_submit(MESSAGE)
+        self.assertEqual(tmux.typed, [MESSAGE])
+        self.assertEqual(tmux.keys.count("Enter"), 1)
+
+    def test_wrapped_message_is_submitted_beyond_focus_search_reach(self):
+        message = "[TG] " + "review these example notes carefully " * 115 + "end"
+        rows = textwrap.wrap(message, width=218, break_long_words=False)
+        self.assertGreater(len(rows), session.MAX_COMPOSER_LINES)
+        empty = self.pane(["» Ask Codex to do anything"])
+        held = self.pane([f"» {rows[0]}"] + [f"  {row}" for row in rows[1:]])
+        with _Harness(empty, on_keys={"type": held, "Enter": empty}) as tmux:
+            _session()._type_and_submit(message)
+        self.assertEqual("".join(tmux.typed), message)
+        self.assertEqual(tmux.keys.count("Enter"), 1)
+
+    def test_wrapped_composer_has_focus(self):
+        view = self.pane(["» [TG] check the deployment", "  notes and repair the statistics"])
+        with _Harness(view):
+            self.assertTrue(_session().dialog_snapshot()[1])
+        self.assertEqual(_session()._composer_state(MESSAGE, view), HOLDS)
+
+    def test_wrapped_text_can_contain_prompt_markers(self):
+        for marker in ("»", "›", "❯", ">"):
+            with self.subTest(marker=marker):
+                message = f"[TG] review this quotation {marker} quoted text"
+                view = self.pane(["» [TG] review this quotation", f"  {marker} quoted text"])
+                with _Harness(view):
+                    self.assertTrue(_session().dialog_snapshot()[1])
+                self.assertEqual(_session()._composer_state(message, view), HOLDS)
+
+    def test_ambiguous_or_unfocused_panes_do_not_receive_keys(self):
+        for view in (
+            self.pane(["» Ask Codex to do anything"], visible=False),
+            self.pane(["» Ask Codex to do anything"], visible=None, cursor=-1),
+            self.pane(["» Ask Codex to do anything"], cursor=-1),
+            self.pane(["» 1. Update now", "  2. Skip"]),
+            self.pane(["» 2) Skip"]),
+            self.pane(["» quoted text"], cursor=47),
+            self.pane(["output", "» quoted text"]),
+            self.pane(["  » quoted text"]),
+            self.pane(["» quoted text", "unrelated output"]),
+            PaneView("output\n» quoted text\nmore output", 1, True),
+            PaneView(f"{self.RULE}\n» quoted text", 1, True),
+            PaneView("--------\n» quoted text\n--------", 1, True),
+            PaneView(f"{self.RULE}\n» quoted text\n{self.RULE[:-1]}", 1, True),
+            PaneView(f"» {MESSAGE}\n{self.RULE}\n  dialog text", 2, True),
+            PaneView(f"› {MESSAGE}\n{self.RULE}\n  dialog text", 2, True),
+            PaneView(f"› {MESSAGE}\n╭{self.RULE}╮\n│ dialog text │", 2, True),
+        ):
+            with self.subTest(view=view):
+                self.assertEqual(_session()._composer_state(MESSAGE, view), UNKNOWN)
+                with _Harness(view) as tmux:
+                    self.assertFalse(_session().dialog_snapshot()[1])
+                    with self.assertRaisesRegex(SessionError, BLOCKED_BY_OVERLAY):
+                        _session()._type_and_submit(MESSAGE)
+                self.assertEqual(tmux.keys, [])
+
+    def test_history_across_divider_cannot_confirm_typed_message(self):
+        for marker in ("»", "›"):
+            with self.subTest(marker=marker):
+                stale = PaneView(f"{marker} {MESSAGE}\n{self.RULE}\n  dialog text", 2, True)
+                with _Harness(CODEX_EMPTY, on_keys={"type": stale}) as tmux:
+                    with self.assertRaisesRegex(SessionError, UNCONFIRMED_SUBMIT):
+                        _session()._type_and_submit(MESSAGE)
+                self.assertNotIn("Enter", tmux.keys)
+
+    def test_legacy_markers_still_work(self):
+        for marker in ("❯", "›", ">"):
+            with self.subTest(marker=marker):
+                view = PaneView(f"{marker} {MESSAGE}", 0, True)
+                with _Harness(view):
+                    self.assertTrue(_session().dialog_snapshot()[1])
+                self.assertEqual(_session()._composer_state(MESSAGE, view), HOLDS)
+
+
 class NothingIsTypedWhereItCannotBeSeen(unittest.TestCase):
     """A dialog swallows keystrokes silently, and Enter picks its highlighted option.
 

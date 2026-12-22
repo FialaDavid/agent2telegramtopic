@@ -224,6 +224,75 @@ def test_pending_message_waits_without_dead_letter_and_is_delivered_after_close(
     assert tg.edits[-1] == (101, "Dialog byl zavřen v terminálu.")
 
 
+def test_codex_pending_message_replays_once_after_model_resume(tmp_path, monkeypatch):
+    from agent2telegramtopic import session as session_mod
+    from agent2telegramtopic.session import PaneView
+    from test_session_submit import CODEX_DIALOG, _Clock, _Tmux, _session
+
+    message = "synthetic queued message"
+    payload = "[TG] " + message
+    rule = "─" * 80
+    placeholder = "Ask Codex to do anything"
+    history = ["› [TG] earlier input"] + ["  earlier output"] * 16
+
+    def composer(body=placeholder):
+        return PaneView("\n".join([*history, rule, "» " + body, rule]) + "\n",
+                        len(history) + 1, True)
+
+    class SimulatedTmux(_Tmux):
+        def __init__(self):
+            super().__init__(CODEX_DIALOG)
+            self.buffer = ""
+            self.submissions = []
+
+        def __call__(self, *args, **kwargs):
+            if args[0] == "send-keys":
+                if "-l" in args:
+                    self.buffer += args[-1]
+                elif args[-1] == "C-u":
+                    self.buffer = ""
+                elif args[-1] == "Enter":
+                    self.submissions.append(self.buffer)
+                    history.append("› " + self.buffer)
+                    self.buffer = ""
+                self._view = composer(self.buffer or placeholder)
+            return super().__call__(*args, **kwargs)
+
+    clock, tmux, sess, tg = _Clock(), SimulatedTmux(), _session(), FakeTelegram()
+    monkeypatch.setattr(session_mod, "_tmux", tmux)
+    monkeypatch.setattr(session_mod.time, "sleep", clock.sleep)
+    monkeypatch.setattr(session_mod.time, "monotonic", clock.monotonic)
+    sess._origin = "[TG] "
+    lane = LaneBridge(tg, KEY, tmp_path / "sent", tmp_path / "queue", agent="codex",
+                      session=sess, codex_sessions_root=tmp_path / "codex")
+    lane._stop.wait = lambda _: None
+    try:
+        rid = deliver(lane, message)
+        inbox = lane._ensure_inbox()
+        assert [(r.record_id, r.attempts) for r in inbox.pending()] == [(rid, 0)]
+        assert not inbox.dead_letters() and not tmux.keys and not tmux.submissions
+        assert lane._dialog is not None and len(tg.sent) == 1 and not tg.notices
+        assert tg.sent[0][1] == ["Update now", "Skip", "Zrušit (Esc)"]
+        assert lane._replay_pending_inbound() == 0
+
+        tmux._view = composer()  # model resumed in the terminal; the visible » input is idle
+        clock.now += lane_mod.DIALOG_POLL + 1
+        lane._dialog_tick()
+        lane._inbound_queue.join()
+        assert lane._dialog is None
+        assert tg.edits == [(101, "Dialog byl zavřen v terminálu.")]
+        assert inbox.pending() == [] and inbox.dead_letters() == []
+        assert lane._replay_pending_inbound() == 0
+        clock.now += lane_mod.DIALOG_POLL + 1
+        lane._dialog_tick()
+        lane._inbound_queue.join()
+        assert tmux.typed == tmux.submissions == [payload]
+        assert tmux.keys.count("Enter") == 1
+        assert lane._dialog is None and len(tg.sent) == 1 and not tg.notices
+    finally:
+        lane._stop.set()
+
+
 def test_several_pending_messages_share_one_bubble(tmp_path):
     lane, tg = make_lane(tmp_path, ScreenSession(NUDGE))
     deliver(lane, "one", 1)
