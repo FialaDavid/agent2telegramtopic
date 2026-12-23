@@ -51,6 +51,8 @@ _PROMPT_RE = re.compile(rf"^{_PROMPT_MARKERS}\s?")
 # "❯ 1. Yes, I trust this folder" — the highlighted row of a selection dialog carries the SAME
 # marker as the composer prompt, so a prompt marker alone never proves this is a text input.
 _MENU_ITEM_RE = re.compile(rf"^{_PROMPT_MARKERS}\s*\d+[.)]\s")
+_CLIPPED_RULE_RE = re.compile(r"─+ [↑↓] ")
+_CLIPPED_UP_RULE_RE = re.compile(r"─+ ↑ [1-9][0-9]* more ─+")
 # A TUI that collapses a long paste into a chip shows only a count, never the text — so the
 # substring probe below can never find the message that was just typed, and the bridge would
 # report "not submitted" for every long message. Codex 0.147.0 renders "[Pasted Content 1288
@@ -468,7 +470,7 @@ class TmuxSession:
             prev = cur
         return False
 
-    def _confirm_long_text_by_scrolling(self, text: str) -> bool:
+    def _confirm_long_text_by_scrolling(self, text: str, *, clipped: bool = False) -> bool:
         """Fallback proof for a message taller than the pane can render at once.
 
         2026-10-03 finding, live (isolated tmux session, Claude Code v2.1.288, 80x24 pane —
@@ -489,18 +491,32 @@ class TmuxSession:
         does not. This is only ever called after a composer was positively identified at the
         cursor (never at a dialog/overlay — `_await_composer_holds` gates that), and it always
         ends on `Ctrl-E` so the cursor is back at the true end before any Enter is sent.
+        A clipped Claude window additionally needs a real prompt at the start and a matching
+        clipped tail at the end, because the continuation rows can contain prompt punctuation.
         """
         probe = _norm(text)
         if not probe:
             return False
         _tmux("send-keys", "-t", self.name, "C-a", check=False)
         time.sleep(0.15)
-        head = self._composer_text(self._pane_view())
+        head_view = self._pane_view()
+        head = self._composer_text(head_view)
         head_ok = head is not None and probe[:24] in _norm(head)
         _tmux("send-keys", "-t", self.name, "C-e", check=False)
         time.sleep(0.15)
-        tail = self._composer_text(self._pane_view())
+        tail_view = self._pane_view()
+        tail = self._composer_text(tail_view)
         tail_ok = tail is not None and probe[-24:] in _norm(tail)
+        clipped_tail = self._clipped_claude_tail(text, tail_view)
+        if clipped or clipped_tail:
+            lines = head_view.text.splitlines()
+            row = head_view.cursor_row
+            head_ok = (head_ok and head_view.cursor_visible is True
+                       and 0 < row < len(lines) and re.match(r"^❯\s", lines[row]) is not None
+                       and re.fullmatch(r"─{6,}", lines[row - 1]) is not None
+                       and not _pane_has_escapable_overlay(head_view.text)
+                       and _norm(head).startswith(probe[:24]))
+            tail_ok = clipped_tail
         return head_ok and tail_ok
 
     def _type_and_submit(self, text: str) -> None:
@@ -564,8 +580,8 @@ class TmuxSession:
         cursor at some point (as opposed to never — an overlay, or a pane we cannot parse at
         all), the message may simply be taller than the pane can render at once rather than
         actually missing: fall back to `_confirm_long_text_by_scrolling`, which moves the cursor
-        instead of trusting one static screen. Never attempted when no composer was ever seen —
-        that path must stay exactly as cautious as before (see `NothingIsTypedWhereItCannotBeSeen`).
+        instead of trusting one static screen. Claude's clipped end view can also trigger the
+        scroll probe if its visible cursor, rules and matching tail establish the layout.
         """
         deadline = time.monotonic() + limit
         saw_composer = False
@@ -578,6 +594,8 @@ class TmuxSession:
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.2)
+        if self._clipped_claude_tail(text, view):
+            return self._confirm_long_text_by_scrolling(text, clipped=True)
         if saw_composer:
             return self._confirm_long_text_by_scrolling(text)
         return False
@@ -595,6 +613,30 @@ class TmuxSession:
         # structural identification. Weaker, but the proof that the text actually landed in the
         # composer (_type_and_submit) still stands, so a modal still cannot be mistaken for a send.
         return PaneView(out, -1, None)
+
+    @staticmethod
+    def _clipped_claude_tail(text: str, view: PaneView) -> bool:
+        """Evidence for a scroll probe only: Claude's prompt is above the visible window."""
+        lines = view.text.splitlines()
+        row = view.cursor_row
+        probe = _norm(text)
+        if view.cursor_visible is not True or not 0 < row < len(lines) - 1 or len(probe) <= 24:
+            return False
+        lower = lines[row + 1]
+        if not re.fullmatch(r"─{6,}", lower):
+            return False
+        upper = next((i for i in range(row - 1, -1, -1)
+                      if _is_separator(lines[i]) or _CLIPPED_RULE_RE.match(lines[i])), -1)
+        if (upper < 0 or len(lines[upper]) != len(lower)
+                or not _CLIPPED_UP_RULE_RE.fullmatch(lines[upper])):
+            return False
+        body = lines[upper + 1:row + 1]
+        if (not body[-1].strip() or any(ln.strip() and not ln.startswith("  ") for ln in body)
+                or any(_is_menu_item(ln) for ln in body)
+                or _pane_has_escapable_overlay(view.text)
+                or dialog.parse("\n".join(body)).options or dialog.parse(view.text).options):
+            return False
+        return _norm(" ".join(body)).endswith(probe[-24:])
 
     @staticmethod
     def _composer_text(view: PaneView, *, reach: int | None = None) -> str | None:
@@ -623,8 +665,10 @@ class TmuxSession:
             return None
         # A prompt above a rule belongs to a different block, even after typing when reach
         # is unlimited. Never use history or a different dialog as evidence of input focus.
-        boundary = next((i for i in range(row, -1, -1) if _is_separator(lines[i])), -1)
-        if boundary == row:
+        boundary = next((i for i in range(row, -1, -1)
+                         if _is_separator(lines[i]) or _CLIPPED_RULE_RE.match(lines[i])), -1)
+        # A clipped window has no true prompt. Indented prompt punctuation is message text.
+        if boundary == row or (boundary >= 0 and _CLIPPED_RULE_RE.match(lines[boundary])):
             return None
         first_row = boundary + 1
         if boundary >= 0 and lines[first_row].startswith("»"):

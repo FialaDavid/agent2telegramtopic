@@ -647,6 +647,107 @@ class ATallMessageIsNotMistakenForOneThatVanished(unittest.TestCase):
             self.assertFalse(_session()._confirm_long_text_by_scrolling(LONG_SINGLE_LINE))
 
 
+class AClippedClaudeComposerNeedsBothEnds(unittest.TestCase):
+    RULE = "─" * 220
+    ROWS = textwrap.wrap(LONG_SINGLE_LINE, width=218, break_long_words=False)[:22]
+    MESSAGE = " ".join(ROWS)
+
+    @classmethod
+    def clipped_rule(cls, arrow, count=2):
+        prefix = f"─── {arrow} {count} more "
+        return prefix + "─" * (len(cls.RULE) - len(prefix))
+
+    @classmethod
+    def tail(cls):
+        lines = [cls.clipped_rule("↑"), *["  " + row for row in cls.ROWS[2:]], cls.RULE]
+        return PaneView("\n".join(lines) + "\n", 20, True)
+
+    @classmethod
+    def head(cls):
+        lines = [cls.RULE, "❯\u00a0" + cls.ROWS[0],
+                 *["  " + row for row in cls.ROWS[1:20]], cls.clipped_rule("↓")]
+        return PaneView("\n".join(lines) + "\n", 1, True)
+
+    def test_clipped_message_submits_once_after_both_ends_are_revealed(self):
+        with _Harness(CLAUDE_EMPTY, on_keys={
+                "type": self.tail(), "C-a": self.head(), "C-e": self.tail(),
+                "Enter": CLAUDE_EMPTY}) as tmux:
+            _session()._type_and_submit(self.MESSAGE)
+        self.assertEqual("".join(tmux.typed), self.MESSAGE)
+        self.assertEqual(tmux.keys[-3:], ["C-a", "C-e", "Enter"])
+        self.assertEqual(tmux.keys.count("Enter"), 1)
+
+    def test_scrolling_must_reveal_the_actual_head_and_tail(self):
+        for head, tail in (
+            (self.head()._replace(text=self.head().text.replace(self.ROWS[0], "different head")),
+             self.tail()),
+            (self.head()._replace(text=self.head().text.replace("❯\u00a0", "❯ wrong prefix ")),
+             self.tail()),
+            (self.head()._replace(text=self.head().text.replace("❯\u00a0", "  ")), self.tail()),
+            (self.head()._replace(text=self.head().text.replace("❯\u00a0", "  ❯ ")), self.tail()),
+            (self.head()._replace(cursor_visible=False), self.tail()),
+            (self.head(), self.tail()._replace(text=self.tail().text.replace(
+                self.ROWS[-1], "different tail"))),
+            (self.head(), self.tail()._replace(text=self.tail().text.replace(
+                self.ROWS[-1], self.ROWS[-1] + " extra"))),
+            (self.head(), self.tail()._replace(cursor_visible=False)),
+            (self.head(), self.tail()._replace(text=self.tail().text.replace(
+                self.clipped_rule("↑"), self.clipped_rule("↓")))),
+        ):
+            with self.subTest(head=head, tail=tail):
+                with _Harness(CLAUDE_EMPTY, on_keys={
+                        "type": self.tail(), "C-a": head, "C-e": tail}) as tmux:
+                    with self.assertRaisesRegex(SessionError, UNCONFIRMED_SUBMIT):
+                        _session()._type_and_submit(self.MESSAGE)
+                self.assertNotIn("Enter", tmux.keys)
+
+    def test_initial_tail_must_be_valid_before_scrolling(self):
+        tail = self.tail()
+        for invalid in (
+            tail._replace(cursor_visible=False),
+            tail._replace(cursor_row=19),
+            tail._replace(cursor_row=50),
+            tail._replace(text=tail.text.replace(self.clipped_rule("↑"), self.clipped_rule("↑", 0))),
+            tail._replace(text=tail.text.replace(self.clipped_rule("↑"), self.clipped_rule("↓"))),
+            tail._replace(text=tail.text.replace(self.clipped_rule("↑"), self.clipped_rule("↑")[:-1])),
+            tail._replace(text=tail.text.replace(self.RULE, "━" * len(self.RULE))),
+            tail._replace(text=tail.text.replace("  " + self.ROWS[2], "foreign output")),
+            tail._replace(text=tail.text.replace("  " + self.ROWS[2], "  ❯ 1. Yes\n  2. No"),
+                          cursor_row=21),
+            tail._replace(text=tail.text.replace(self.ROWS[-1], "different tail")),
+            tail._replace(text=tail.text + SURVEY_OVERLAY.text),
+            DIALOG_CURSOR_VISIBLE,
+        ):
+            with self.subTest(view=invalid):
+                with _Harness(CLAUDE_EMPTY, on_keys={
+                        "type": invalid, "C-a": self.head(), "C-e": tail}) as tmux:
+                    with self.assertRaisesRegex(SessionError, UNCONFIRMED_SUBMIT):
+                        _session()._type_and_submit(self.MESSAGE)
+                self.assertNotIn("C-a", tmux.keys)
+                self.assertNotIn("Enter", tmux.keys)
+
+    def test_clipped_view_is_not_a_pretyping_focus_proof(self):
+        tail = self.tail()
+        quoted = tail._replace(text=tail.text.replace("  " + self.ROWS[-1], "  ❯ " + self.ROWS[-1]))
+        for view in (tail, quoted):
+            with self.subTest(view=view):
+                with _Harness(view) as tmux:
+                    with self.assertRaisesRegex(SessionError, BLOCKED_BY_OVERLAY):
+                        _session()._type_and_submit(self.MESSAGE)
+                self.assertEqual(tmux.keys, [])
+
+    def test_clipped_continuation_with_prompt_punctuation_is_unknown(self):
+        tail = self.tail()
+        quoted = tail._replace(text=tail.text.replace("  " + self.ROWS[-1], "  ❯ " + self.ROWS[-1]))
+        self.assertEqual(_session()._composer_state(self.MESSAGE, quoted), UNKNOWN)
+        self.assertEqual(_session()._composer_state(self.ROWS[-1], quoted), UNKNOWN)
+        with _Harness(CLAUDE_EMPTY, on_keys={
+                "type": tail, "C-a": self.head(), "C-e": tail, "Enter": quoted}) as tmux:
+            with self.assertRaisesRegex(SessionError, UNCONFIRMED_SUBMIT):
+                _session()._type_and_submit(self.MESSAGE)
+        self.assertEqual(tmux.keys.count("Enter"), 1)
+
+
 class _WrappedLineClearTmux:
     """Models the 2026-10-03 live finding: Ctrl-U on a long WRAPPED single-line composer clears
     only the current on-screen row, not the whole logical line — so a long message needs one

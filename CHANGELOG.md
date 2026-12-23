@@ -18,6 +18,7 @@ All notable changes are documented here, following [Keep a Changelog](https://ke
 - Send system notices silently, without a notification sound.
 
 ### Fixed
+- Submit long Claude Code messages whose prompt scrolls out of view only after verifying both ends of the composer.
 - Recognize Codex's `»` input prompt while keeping history and dialogs outside the composer focus check.
 - Do not send idle keepalives or start automatic handoffs until a lane has received a user turn since its last reset.
 - Wait briefly after Claude Code's Stop hook before finalizing a close summary, so a transcript record still being written can be archived.
