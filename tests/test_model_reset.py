@@ -79,3 +79,43 @@ def test_claude_reset_ignores_only_marked_old_session(tmp_path):
     ordinary.session_marker.write_text(json.dumps({"session_id": "marked-session",
                                                     "transcript_path": str(marked)}), encoding="utf-8")
     assert ordinary._lane_transcript() == marked
+
+
+def test_claude_reset_during_transcript_adoption_survives_bridge_restart(tmp_path):
+    class ResetSession(Session):
+        def send_command(self, command):
+            lane.session_marker.write_text(json.dumps({"session_id": "new-session",
+                                                       "transcript_path": str(new)}), encoding="utf-8")
+            lane._last_resolve = -100
+            lane._maybe_reresolve()
+            assert lane.session_id == "new-session"
+
+    lane = bridge(tmp_path, agent="claude-code", session=ResetSession())
+    old = tmp_path / "old.jsonl"
+    new = tmp_path / "new.jsonl"
+    old.write_text("{}\n", encoding="utf-8")
+    new.write_text("{}\n", encoding="utf-8")
+    old_marker = json.dumps({"session_id": "old-session", "transcript_path": str(old)})
+    lane.session_marker.write_text(old_marker, encoding="utf-8")
+
+    lane._send_reset()
+
+    restarted = LaneBridge(object(), lane.key, tmp_path / "sent", tmp_path / "queue",
+                           agent="claude-code", lane_cwd=lane.lane_cwd,
+                           session_marker=lane.session_marker, session_id=lane.session_id)
+    assert restarted._lane_transcript() == new
+    lane.session_marker.write_text(old_marker, encoding="utf-8")
+    assert restarted._lane_transcript() is None
+
+
+def test_second_reset_without_a_message_excludes_the_intermediate_session(tmp_path):
+    lane = bridge(tmp_path, agent="claude-code")
+    middle = tmp_path / "middle.jsonl"
+    middle.write_text("{}\n", encoding="utf-8")
+    lane._send_reset()
+    lane.session_marker.write_text(json.dumps({"session_id": "middle-session",
+                                               "transcript_path": str(middle)}), encoding="utf-8")
+
+    lane._send_reset()
+
+    assert lane._lane_transcript() is None

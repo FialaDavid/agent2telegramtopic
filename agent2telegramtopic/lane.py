@@ -1159,7 +1159,7 @@ class LaneBridge:
             if (getattr(self, "new_claude_session", False) and lane is not None
                     and not lane.user_turn_since_reset and self._transcript is None
                     and self._lane_transcript() is None):
-                self._record_reset()
+                self._record_reset(self._reset_session_id())
             try:
                 restarted = self.restart_session()
             except Exception:
@@ -1276,18 +1276,21 @@ class LaneBridge:
     def _send_reset(self) -> None:
         self._early_warning_armed = True
         reset = '/clear' if self.cfg.agent == 'claude-code' else '/new'
+        session_id = self._reset_session_id()
         self._session.send_command(reset)
-        self._record_reset()
+        self._record_reset(session_id)
 
-    def _record_reset(self):
+    def _reset_session_id(self):
+        # The hook updates the marker at once; self.session_id only follows the next transcript.
+        try:
+            data = json.loads(self.session_marker.read_text("utf-8"))
+            session_id = data.get("session_id") if isinstance(data, dict) else None
+        except (AttributeError, OSError, ValueError):
+            session_id = None
+        return session_id or self.session_id
+
+    def _record_reset(self, session_id):
         marker = self.session_marker
-        session_id = self.session_id
-        if not session_id and marker is not None:
-            try:
-                data = json.loads(marker.read_text("utf-8"))
-                session_id = data.get("session_id") if isinstance(data, dict) else None
-            except (OSError, ValueError):
-                session_id = None
         if session_id and marker is not None:
             boundary = marker.with_name(f"{marker.name}.reset")
             try:
