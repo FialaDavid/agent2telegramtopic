@@ -18,6 +18,7 @@ All notable changes are documented here, following [Keep a Changelog](https://ke
 - Send system notices silently, without a notification sound.
 
 ### Fixed
+- `/renew` on a parked topic waits for the resumed session to be ready, and a topic whose session died during `/renew` starts a new conversation with the next message instead of silently holding it.
 - Continue forwarding replies after a bridge restart when Claude Code adopts a new transcript during a reset.
 - Submit long Claude Code messages whose prompt scrolls out of view only after verifying both ends of the composer.
 - Recognize Codex's `»` input prompt while keeping history and dialogs outside the composer focus check.

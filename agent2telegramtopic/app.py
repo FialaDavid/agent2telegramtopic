@@ -312,6 +312,20 @@ def build_app(config: Config, token: str, root: str) -> Multiplexer:
                     log.info("close %s final status: parked", key)
                     return
                 log.info("close %s archive written: %s", key, archive_path)
+                if fresh and not session_alive():
+                    # The summary attempt ended with the session killed and this bridge stopped.
+                    # Retire it, so the next message starts a new session with a clean context.
+                    bridge._record_reset(bridge._reset_session_id())
+                    bridge._clear_handoff_pending()
+                    lane_store.set_user_turn_since_reset(key, False)
+                    with mux._lane_lock:
+                        bridge._closing = False
+                        bridge.stop()
+                        park_timed_out_lane(key)
+                    log.info("close %s final status: %s (renewed)", key, lane_store.get(key).status)
+                    notify("🗄️ Previous conversation archived (no summary). "
+                           "Your next message starts a new one.")
+                    return
                 if fresh:
                     bridge._closing = False
                     lane_store.set_status(key, "live")

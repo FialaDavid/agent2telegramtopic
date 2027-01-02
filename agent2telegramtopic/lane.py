@@ -35,7 +35,7 @@ from .telegram import split_message, TelegramError
 from .routing import GENERAL_THREAD_ID
 from . import dialog, readers, transcript, tts, usage, policy, modelsel
 from . import archive
-from .session import BLOCKED_BY_OVERLAY, SessionError
+from .session import BLOCKED_BY_OVERLAY, UNCONFIRMED_SUBMIT, SessionError
 
 log = logging.getLogger(__name__)
 _BOT_ELEVENLABS_KEYS = {}
@@ -83,6 +83,7 @@ OUTBOX_MAX_ATTEMPTS = 3
 IDLE_DONE = 90.0
 IDLE_DONE_HOOKED = 600.0
 INTERNAL_COMMAND_TIMEOUT = 300.0
+INTERNAL_COMMAND_READY_TIMEOUT = 30.0
 CLOSE_SUMMARY_STOP_GRACE = 3.0
 CLOSE_SUMMARY_PROMPT = (
     "This topic is being closed and archived. Reply with a short plain-text summary, max 12 "
@@ -1728,11 +1729,21 @@ class LaneBridge:
         return done
 
     def _submit_internal_command(self, command: str) -> None:
-        try:
-            self._session.send_command(command)
-        except Exception as exc:
-            log.warning("internal command failed: %s", type(exc).__name__)
-            # Submission may fail after Enter; hold inbound until completion or timeout.
+        ready_by = time.monotonic() + INTERNAL_COMMAND_READY_TIMEOUT
+        while True:
+            try:
+                self._session.send_command(command)
+                return
+            except Exception as exc:
+                # A session resumed a moment ago has no composer yet. Nothing was typed in that
+                # case, so retrying is safe; an unconfirmed submit may have gone through.
+                if (isinstance(exc, SessionError) and UNCONFIRMED_SUBMIT not in str(exc)
+                        and getattr(self._session, "alive", False)
+                        and time.monotonic() < ready_by and not self._stop.wait(0.5)):
+                    continue
+                log.warning("internal command failed: %s: %s", type(exc).__name__, exc)
+                # Submission may fail after Enter; hold inbound until completion or timeout.
+                return
 
     def _internal_timeout_loop(self, done: threading.Event) -> None:
         deadline = self._internal_deadline

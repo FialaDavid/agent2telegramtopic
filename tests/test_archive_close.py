@@ -11,6 +11,7 @@ from agent2telegramtopic import lane as lane_module
 from agent2telegramtopic import archive
 from agent2telegramtopic.config import Config
 from agent2telegramtopic.routing import LaneKey
+from agent2telegramtopic.session import BLOCKED_BY_OVERLAY, SessionError
 from agent2telegramtopic.state import Lane, LaneStore
 
 KEY = LaneKey(123, 42)
@@ -215,6 +216,51 @@ def test_renew_archives_summary_resets_session_and_keeps_lane_live(world, tmp_pa
     assert mux.lane_store.get(KEY).status == "live"
     assert not bridge._stop.is_set()
     assert client.deleted == []
+
+
+def test_renew_waits_for_a_just_resumed_session_to_show_its_prompt(world, tmp_path):
+    mux, bridge, client = world("claude-code")
+    session, answer, attempts = bridge._session, bridge._session.send_command, []
+
+    def booting(text):
+        attempts.append(text)
+        if len(attempts) < 3:
+            raise SessionError(f"{BLOCKED_BY_OVERLAY}: no composer yet")
+        answer(text)
+
+    session.send_command = booting
+    bridge._handle_command("/renew", KEY.chat_id)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not client.sent:
+        time.sleep(0.02)
+    (record,) = records(tmp_path)
+    assert record["summary"] == SUMMARY
+    assert "/clear" in session.commands
+    assert mux.lane_store.get(KEY).status == "live"
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_renew_with_a_dead_session_lets_the_next_message_start_fresh(world, tmp_path, monkeypatch, queued):
+    monkeypatch.setattr(lane_module, "INTERNAL_COMMAND_TIMEOUT", 0.3)
+    mux, bridge, client = world("claude-code", answer=None)
+    mux._lanes[KEY] = bridge
+    mux._started_lanes.add(KEY)
+    bridge.session_marker.parent.mkdir(parents=True, exist_ok=True)
+    bridge.session_marker.write_text(json.dumps({"session_id": "sess-1"}))
+    if queued:
+        bridge.store_control_text("which car?", 8)
+    bridge._on_renew(KEY)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not client.sent:
+        time.sleep(0.02)
+
+    assert mux.lane_store.get(KEY).status == ("waiting" if queued else "parked")
+    assert KEY not in mux._lanes and KEY not in mux._started_lanes
+    assert "next message starts a new one" in client.sent[-1][1]
+    following = mux.lane_factory(KEY)
+    assert following is not bridge
+    assert following.session_id != "sess-1" and following.new_claude_session
+    assert len(following._ensure_inbox().pending()) == int(queued)
 
 
 def test_close_compaction_start_failure_still_archives(world, tmp_path):
